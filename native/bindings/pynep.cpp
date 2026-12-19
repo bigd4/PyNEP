@@ -38,6 +38,7 @@ public:
   NepCalculator(std::string);
   void setAtoms(int, std::vector<int>, std::vector<double>, std::vector<double>);
   void calculate();
+  bool has_efs() const { return HAS_CALCULATED; }
   py::tuple efs_arrays(bool with_virials);
   py::array_t<double> latent_array();
   py::tuple descriptor_grad_arrays(py::array_t<double, py::array::c_style> weights);
@@ -96,6 +97,10 @@ void NepCalculator::setAtoms(
   for (int t : _type)
     if (t < 0 || t >= calc.paramb.num_types)
       throw py::value_error("Invalid model type");
+  // Each instance owns one model. ASE may request stress after energy or
+  // forces, and a successful compute already produced the virials.
+  if (HAS_CALCULATED && atom.box == _box && atom.position == _position && atom.type == _type)
+    return;
   atom.N = _N;
   atom.box = std::move(_box);
   atom.type = std::move(_type);
@@ -307,6 +312,7 @@ PYBIND11_MODULE(nep, m)
                     {xyz.data(), xyz.data() + xyz.size()});
     })
     .def("calculate", &NepCalculator::calculate)
+    .def_property_readonly("_has_efs", &NepCalculator::has_efs)
     .def("_get_efs_arrays", &NepCalculator::efs_arrays, py::arg("with_virials"))
     .def("_get_latent_array", &NepCalculator::latent_array)
     .def("_get_descriptor_grad_arrays", &NepCalculator::descriptor_grad_arrays,
