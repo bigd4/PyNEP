@@ -162,6 +162,14 @@ public:
     const std::vector<double>& position,
     std::vector<double>& B_projection);
 
+  // Write atom-major rows directly into a caller-owned contiguous buffer.
+  void find_B_projection_into(
+    const std::vector<int>& type,
+    const std::vector<double>& box,
+    const std::vector<double>& position,
+    double* B_projection,
+    std::size_t count);
+
   void find_dipole(
     const std::vector<int>& type,
     const std::vector<double>& box,
