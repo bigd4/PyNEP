@@ -9,6 +9,7 @@ PairStyle(nep, PairNEP)
 
 #include "pair.h"
 #include <string>
+#include <vector>
 #include "nep.h"
 
 namespace LAMMPS_NS 
@@ -27,9 +28,9 @@ namespace LAMMPS_NS
             virtual void compute(int, int);
  
         protected:
-            bool inited;
-            char model_filename[1000];
-            double cutoffsq;
+            std::string model_filename;
+            std::vector<std::string> elements;
+            std::vector<int> type_map;
             void allocate();
     };
 }
