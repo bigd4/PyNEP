@@ -4,16 +4,13 @@
 # list see the documentation:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
-# -- Path setup --------------------------------------------------------------
-
-# If extensions (or modules to document with autodoc) are in another directory,
-# add these directories to sys.path here. If the directory is relative to the
-# documentation root, use os.path.abspath to make it absolute, like shown here.
-#
-import os
 import sys
-sys.path.insert(0, os.path.abspath('../../pynep'))
+from pathlib import Path
 
+# Running python -m sphinx at the repository root puts the unbuilt checkout
+# ahead of the installed package that provides the pynep.nep extension.
+repo_root = Path(__file__).resolve().parents[2]
+sys.path[:] = [entry for entry in sys.path if Path(entry).resolve() != repo_root]
 
 # -- Project information -----------------------------------------------------
 
@@ -38,8 +35,6 @@ extensions = [
     'sphinx.ext.todo',
     'sphinx.ext.coverage',
     'sphinx.ext.mathjax',
-    'recommonmark',
-    'sphinx_markdown_tables',
     'sphinx_gallery.gen_gallery',
     # 'sphinx-mathjax-offline',
 ]
@@ -64,11 +59,6 @@ html_theme = 'sphinx_rtd_theme'
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ['_static']
-
-source_suffix = {
-    '.rst': 'restructuredtext',
-    '.md': 'markdown',
-}
 
 sphinx_gallery_conf = {
      'examples_dirs': '../../examples',   # path to your example scripts
