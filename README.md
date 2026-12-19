@@ -42,7 +42,7 @@ For the standalone CPU build, install the Python requirements and use CMake
 
 ```sh
 python -m pip install -r requirements.txt
-cd nep_cpu
+cd native
 mkdir build && cd build
 cmake ..
 make
@@ -116,6 +116,17 @@ in atoms per structure. Split a large list of frames to control memory. Full B
 requires 8 times the number of rows times the number of columns in bytes.
 A single calculator should be used by one worker on its original device.
 
+### Source layout
+
+The CPU implementation in `native/cpu` is shared by the Python extension
+and LAMMPS. The pybind11 wrapper lives in `native/bindings` and builds
+as `pynep.nep`. Recursive checkouts put pybind11 in `third_party/pybind11`.
+
+The CUDA kernels and pinned GPUMD files live in `native/cuda`. Setuptools
+packages them under `pynep.backends.cuda._native` for runtime compilation.
+The original `pynep.gpu` imports remain available. The example scripts read
+their inputs from `examples/data` and write results to the working directory.
+
 ### Validation and upstream files
 
 With PyNEP installed in a virtual environment, run these checks from the
@@ -139,10 +150,10 @@ baseline.
 python benchmarks/si_fp64.py --inputs /path/to/Si --repeat 5 --output si.json
 ```
 
-The pinned GPUMD headers and license notices are in `pynep/gpu/upstream`.
+The pinned GPUMD headers and license notices are in `native/cuda/upstream`.
 The compiler promotes the constants and operations used by the descriptor
 helpers to double and uses CPU PyNEP's value of pi. Batch geometry, periodic
-images and B projection are implemented in `pynep/gpu/batch.cu`. Maintainers
+images and B projection are implemented in `native/cuda/batch.cu`. Maintainers
 can refresh the snapshot with `python tools/sync_gpumd.py --update REF` or add a
 source entry with `--add src/path/file.cuh`. Review the promoted functions and
 run the numerical tests before publishing an update.

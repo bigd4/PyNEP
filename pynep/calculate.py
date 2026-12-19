@@ -57,7 +57,7 @@ class NEP(Calculator):
         self._gpu = None
         model_file = os.fspath(model_file)
         if device == "cuda":
-            from .gpu import CudaNEP
+            from .backends.cuda import CudaNEP
             self._gpu = CudaNEP(model_file)
         with open(os.devnull, "w") as devnull:
             with contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(

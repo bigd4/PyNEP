@@ -13,7 +13,7 @@ files="nep.cpp nep.h dftd3para.h pair_NEP.cpp pair_NEP.h"
 source_file() {
     case "$1" in
         pair_*) printf '%s\n' "$pynep/interface/lammps/USER-NEP/$1" ;;
-        *)      printf '%s\n' "$pynep/nep_cpu/src/$1" ;;
+        *)      printf '%s\n' "$pynep/native/cpu/$1" ;;
     esac
 }
 

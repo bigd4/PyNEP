@@ -114,7 +114,7 @@ class CalculatorTests(unittest.TestCase):
             NEP(self.path).get_potential_energy(self.atoms)
 
     def test_legacy_carbon(self):
-        model = Path(__file__).resolve().parents[1] / "examples" / "C_2022_NEP3.txt"
+        model = Path(__file__).resolve().parents[1] / "examples" / "data" / "C_2022_NEP3.txt"
         atoms = bulk("C", "diamond", a=3.57)
         self.assertTrue(np.isfinite(NEP(model).get_potential_energy(atoms)))
 

@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 
 REPO = "brucefan1983/GPUMD"
 API = "https://api.github.com/repos/" + REPO
-BASE = Path(__file__).resolve().parents[1] / "pynep" / "gpu" / "upstream"
+BASE = Path(__file__).resolve().parents[1] / "native" / "cuda" / "upstream"
 OUT = BASE / "gpumd"
 LOCK = BASE / "gpumd.lock.json"
 LICENSES = {"LICENSES/LGPL-3.0.txt", "LICENSES/GPL-3.0.txt"}
