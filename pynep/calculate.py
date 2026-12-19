@@ -80,6 +80,32 @@ class NEP(Calculator):
         ret += "\n" + "-" * 30 + "\n"
         return ret
 
+    def _set_cpu_atoms(self, atoms):
+        """Embed only nonperiodic directions in a box wider than any interaction."""
+        if not len(atoms):
+            raise ValueError("Empty structure")
+        pbc = atoms.pbc
+        cell = atoms.cell.array
+        positions = atoms.positions
+        if not np.isfinite(cell).all() or not np.isfinite(positions).all():
+            raise ValueError("Nonfinite cell or coordinates")
+        if pbc.all():
+            if abs(np.linalg.det(cell)) <= 1e-12:
+                raise ValueError("Singular periodic cell")
+        else:
+            # Orthogonal vacuum directions cannot be cancelled by adding any
+            # periodic translation, even for a skew slab or a tilted wire.
+            periodic = cell[pbc]
+            if len(periodic) and np.linalg.matrix_rank(periodic) != len(periodic):
+                raise ValueError("Dependent periodic vectors")
+            axes = np.linalg.qr(periodic.T, mode="complete")[0][:, len(periodic):].T
+            extent = np.ptp(positions @ axes.T, axis=0)
+            padding = 2 * self.calc.info["radial_cutoff"]
+            cell = cell.copy()
+            cell[~pbc] = axes * (extent + padding)[:, None]
+        types = [self.type_dict[s] for s in atoms.get_chemical_symbols()]
+        self.calc.setAtoms(len(atoms), types, cell.T.ravel().tolist(), positions.T.ravel().tolist())
+
     def get_descriptor(self, atoms):
         if self._gpu is not None:
             # Commit the ASE state only after the device call succeeds.
@@ -91,11 +117,7 @@ class NEP(Calculator):
         if self.results and self.check_state(atoms):
             self.results.clear()
         Calculator.calculate(self, atoms, None, None)
-        symbols = self.atoms.get_chemical_symbols()
-        _type = [self.type_dict[k] for k in symbols]
-        _box = atoms.cell.transpose(1, 0).reshape(-1).tolist()
-        _position = atoms.get_positions().transpose(1, 0).reshape(-1).tolist()
-        self.calc.setAtoms(len(atoms), _type, _box, _position)
+        self._set_cpu_atoms(atoms)
         ret = (
             np.array(self.calc.getDescriptors()).reshape(-1, len(atoms)).transpose(1, 0)
         )
@@ -120,10 +142,7 @@ class NEP(Calculator):
         count = sum(map(len, frames))
         offset = 0
         for atoms in frames:
-            if not len(atoms):
-                raise ValueError("Empty structure")
-            self.calc.setAtoms(len(atoms), [self.type_dict[s] for s in atoms.get_chemical_symbols()],
-                               atoms.cell.array.T.ravel().tolist(), atoms.positions.T.ravel().tolist())
+            self._set_cpu_atoms(atoms)
             if projection:
                 block = self.calc.getB_projection_array().reshape(len(atoms), -1)
             else:
@@ -143,18 +162,21 @@ class NEP(Calculator):
         return self.calc.getProjectionFromDescriptors_array(q)
 
     def get_descriptor_grad(self, atoms, df_dq):
+        """Accept (N, dim) weights or the legacy flat descriptor-major vector."""
+        weights = np.asarray(df_dq, dtype=np.float64)
+        shape = (len(atoms), self.calc.info["num_node"])
+        if weights.shape == shape:
+            weights = weights.T.ravel()
+        elif weights.shape != (shape[0] * shape[1],):
+            raise ValueError(f"Expected descriptor weights of shape {shape} or a flat vector")
         if self.results and self.check_state(atoms):
             self.results.clear()
         Calculator.calculate(self, atoms, None, None)
-        symbols = self.atoms.get_chemical_symbols()
-        _type = [self.type_dict[k] for k in symbols]
-        _box = atoms.cell.transpose(1, 0).reshape(-1).tolist()
-        _position = atoms.get_positions().transpose(1, 0).reshape(-1).tolist()
-        self.calc.setAtoms(len(atoms), _type, _box, _position)
-        forces, virial = self.calc.getDescriptorsGrad(df_dq)
+        self._set_cpu_atoms(atoms)
+        forces, virial = self.calc.getDescriptorsGrad(weights)
         forces = np.array(forces).reshape(3, -1).transpose(1, 0)
-        virial = np.sum(np.array(virial).reshape(9, -1), axis=1)
-        stress = -0.5 * (virial.copy() + virial.copy().T) / atoms.get_volume()
+        virial = np.array(virial).reshape(3, 3, -1).sum(axis=2)
+        stress = -0.5 * (virial + virial.T) / atoms.get_volume()
         stress = stress.flat[[0, 4, 8, 5, 2, 1]]
         return forces, stress
 
@@ -182,11 +204,7 @@ class NEP(Calculator):
                 properties = [k for k in properties if k not in ("descriptor", "B_projection")]
                 if not properties:
                     return
-        symbols = self.atoms.get_chemical_symbols()
-        _type = [self.type_dict[k] for k in symbols]
-        _box = atoms.cell.transpose(1, 0).reshape(-1).tolist()
-        _position = atoms.get_positions().transpose(1, 0).reshape(-1).tolist()
-        self.calc.setAtoms(len(atoms), _type, _box, _position)
+        self._set_cpu_atoms(atoms)
         self.calc.calculate()
         self.results["energy"] = np.sum(self.calc.getPotentialEnergy())
         self.results["energies"] = np.array(self.calc.getPotentialEnergy())
@@ -195,9 +213,9 @@ class NEP(Calculator):
         )
 
         if "stress" in properties:
-            virial = np.sum(np.array(self.calc.getVirials()).reshape(9, -1), axis=1)
+            virial = np.array(self.calc.getVirials()).reshape(3, 3, -1).sum(axis=2)
             if sum(atoms.get_pbc()) > 0:
-                stress = -0.5 * (virial.copy() + virial.copy().T) / atoms.get_volume()
+                stress = -0.5 * (virial + virial.T) / atoms.get_volume()
                 self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
             else:
                 raise PropertyNotImplementedError
@@ -240,13 +258,18 @@ class JointCalculator(Calculator):
         if properties is None:
             properties = self.implemented_properties
 
+        if atoms is None:
+            atoms = self.atoms
+        if self.results and self.check_state(atoms):
+            self.results.clear()
         Calculator.calculate(self, atoms, properties, system_changes)
 
-        self.results["energy"] = 0.0
-        self.results["forces"] = np.zeros((len(atoms), 3))
-        self.results["stress"] = np.zeros(6)
+        results = {"energy": 0.0, "forces": np.zeros((len(atoms), 3))}
+        if "stress" in properties:
+            results["stress"] = np.zeros(6)
         for calc in self.calc_list:
-            self.results["energy"] += calc.get_potential_energy(self.atoms)
-            self.results["forces"] += calc.get_forces(self.atoms)
+            results["energy"] += calc.get_potential_energy(self.atoms)
+            results["forces"] += calc.get_forces(self.atoms)
             if "stress" in properties:
-                self.results["stress"] += calc.get_stress(self.atoms)
+                results["stress"] += calc.get_stress(self.atoms)
+        self.results.update(results)

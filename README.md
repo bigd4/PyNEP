@@ -92,6 +92,19 @@ constant is included. B is the derivative of the atomic ANN energy with respect
 to the network parameters. The separate force-related `get_descriptor_grad`
 method remains on CPU.
 
+CPU models also support NEP5. Its B rows use the same per-neuron order
+as NEP3/4 and omit the per-element and common output offsets. For a
+multi-element network, each row contains the derivatives for that atom's
+own network. CPU `project_descriptors(q)` requires a shared network or a
+single element. For coordinate derivatives, `get_descriptor_grad(atoms, df_dq)`
+accepts weights shaped like q (atoms × descriptors) or the legacy flat
+descriptor-major vector. The stress returned by this method needs a volume.
+
+The CPU path preserves the periodic lattice vectors of slabs and wires,
+adding vacuum beyond the cutoff only along nonperiodic directions. This
+also permits isolated molecules without a cell for energy and force calls.
+CUDA descriptor batches still require three periodic directions.
+
 Default `NEP("nep.txt")` keeps the existing CPU API. Batch results on CPU and
 single-frame ASE results on either backend are NumPy arrays. Energy, force, stress
 and latent-space calculations use the CPU. CUDA accelerates descriptors and

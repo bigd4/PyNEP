@@ -72,6 +72,12 @@ NepCalculator::NepCalculator(std::string _model_file)
 void NepCalculator::setAtoms(
   int _N, std::vector<int> _type, std::vector<double> _box, std::vector<double> _position)
 {
+  if (_N <= 0 || _type.size() != size_t(_N) || _box.size() != 9 ||
+      _position.size() != size_t(_N) * 3)
+    throw py::value_error("Invalid structure dimensions");
+  for (int t : _type)
+    if (t < 0 || t >= calc.paramb.num_types)
+      throw py::value_error("Invalid model type");
   Atom _atom;
   _atom.N = _N;
   _atom.box = _box;
@@ -134,7 +140,7 @@ std::vector<double> NepCalculator::getLatent()
 
 std::vector<double> NepCalculator::getB_projection()
 {
-  atom.B_projection.resize(atom.N * calc.annmb.num_neurons1 * (calc.annmb.dim + 2));
+  atom.B_projection.resize(size_t(atom.N) * calc.annmb.num_neurons1 * (calc.annmb.dim + 2));
   calc.find_B_projection(atom.type, atom.box, atom.position, atom.B_projection);
   return atom.B_projection;
 }
@@ -150,8 +156,8 @@ py::array_t<double> NepCalculator::geometry_array(bool projection)
     if (type < 0 || type >= calc.paramb.num_types)
       throw py::value_error("Atom type is not present in the model");
   }
-  if (projection && (calc.paramb.version == 5 || calc.paramb.model_type != 0))
-    throw py::value_error("B projection requires a NEP3 or NEP4 potential");
+  if (projection && calc.paramb.model_type != 0)
+    throw py::value_error("B projection requires a potential model");
   const size_t width = projection
     ? static_cast<size_t>(calc.annmb.num_neurons1) * (calc.annmb.dim + 2)
     : static_cast<size_t>(calc.annmb.dim);
@@ -181,9 +187,8 @@ py::array_t<double> NepCalculator::getProjectionFromDescriptors_array(
   const int dim = ann.dim;
   const int neurons = ann.num_neurons1;
   const int width = neurons * (dim + 2);
-  if (calc.paramb.model_type != 0 || (calc.paramb.version != 3 && calc.paramb.version != 4) ||
-      (calc.paramb.version == 4 && calc.paramb.num_types != 1)) {
-    throw py::value_error("Expected a NEP3 or single-element NEP4 potential");
+  if (calc.paramb.model_type != 0 || (calc.paramb.version != 3 && calc.paramb.num_types != 1)) {
+    throw py::value_error("Expected a shared ANN or single-element potential");
   }
   if (q.ndim() != 2 || q.shape(1) != dim)
     throw py::value_error("Expected scaled descriptors with shape (N, model descriptor dimension)");

@@ -28,7 +28,10 @@ def _model(path):
         zbl = row("zbl", 2)
         if float(zbl[0]) == float(zbl[1]) == 0:
             raise NotImplementedError("Flexible ZBL parameters are unsupported")
-    rc = row("cutoff", 4)
+    rc = next(lines, [])
+    if len(rc) not in (3, 5) or rc[0] != "cutoff":
+        raise ValueError("Expected cutoff radii with optional neighbor counts")
+    rc = rc[1:]
     rr, ra = map(float, rc[:2])
     nr, na = (int(x)+1 for x in row("n_max", 2))
     kr, ka = (int(x)+1 for x in row("basis_size", 2))
