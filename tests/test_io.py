@@ -75,6 +75,14 @@ class NEPIOTests(unittest.TestCase):
         reread, = load_nep(self.path)
         self.assertNotIn("forces", reread.calc.results)
 
+    def test_each_rank_parses_its_own_frames(self):
+        self.path.write_text("1\nenergy=2\nHe 0 0 0\n1\nenergy=3\nLi 1 0 0\n")
+        with patch("ase.parallel.world", size=2, rank=1), \
+                patch("ase.parallel.broadcast", side_effect=AssertionError("Unexpected broadcast")):
+            frames = load_nep(self.path)
+        self.assertEqual([a[0].symbol for a in frames], ["He", "Li"])
+        self.assertEqual([a.get_potential_energy() for a in frames], [2., 3.])
+
     def test_reference_labels_and_changed_coordinates(self):
         atoms = self.frame()
         dump_nep(self.path, [atoms])

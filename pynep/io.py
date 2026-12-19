@@ -89,9 +89,9 @@ def Proc_block(lines):
     if any(len(line.split()) != width for line in lines[2:]):
         raise ValueError("Atom row does not match the declared extended XYZ columns")
     # ASE handles per-atom types, optional user columns, cell orientation and PBC.
-    # The parser callback supplies the normalized keys for this frame.
+    # The frame is already local. Each MPI rank may have a different input.
     atoms = read(StringIO("\n".join(line.rstrip("\r\n") for line in lines) + "\n"),
-                 format="extxyz", index=0, properties_parser=lambda _: header.copy())
+                 format="extxyz", index=0, parallel=False, properties_parser=lambda _: header.copy())
     _numeric("positions", atoms.positions, (n, 3))
     _numeric("cell", atoms.cell, (3, 3))
     labels = dict(atoms.calc.results) if atoms.calc is not None else {}
