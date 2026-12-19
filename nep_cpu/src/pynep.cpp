@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <time.h>
 
 #include <pybind11/iostream.h>
@@ -78,24 +79,19 @@ void NepCalculator::setAtoms(
   for (int t : _type)
     if (t < 0 || t >= calc.paramb.num_types)
       throw py::value_error("Invalid model type");
-  Atom _atom;
-  _atom.N = _N;
-  _atom.box = _box;
-  _atom.type = _type;
-  _atom.position = _position;
-
-  _atom.potential.resize(_atom.N);
-  _atom.force.resize(_atom.N * 3);
-  _atom.virial.resize(_atom.N * 9);
-  _atom.descriptor.resize(_atom.N * calc.annmb.dim);
-  _atom.latent.resize(_atom.N * calc.annmb.num_neurons1);
-  atom = _atom;
+  atom.N = _N;
+  atom.box = std::move(_box);
+  atom.type = std::move(_type);
+  atom.position = std::move(_position);
   HAS_CALCULATED = false;
 }
 
 void NepCalculator::calculate()
 {
   if (!HAS_CALCULATED) {
+    atom.potential.resize(atom.N);
+    atom.force.resize(3 * size_t(atom.N));
+    atom.virial.resize(9 * size_t(atom.N));
     calc.compute(atom.type, atom.box, atom.position, atom.potential, atom.force, atom.virial);
     HAS_CALCULATED = true;
   }
@@ -121,19 +117,21 @@ std::vector<double> NepCalculator::getVirials()
 
 std::vector<double> NepCalculator::getDescriptors()
 {
+  atom.descriptor.resize(size_t(atom.N) * calc.annmb.dim);
   calc.find_descriptor(atom.type, atom.box, atom.position, atom.descriptor);
   return atom.descriptor;
 }
 
 std::tuple<std::vector<double>, std::vector<double>> NepCalculator::getDescriptorsGrad(const std::vector<double>& df_dq)
 {
-  calc.compute_grad(atom.type, atom.box, atom.position, df_dq, atom.force, atom.virial);
-  return std::make_tuple(atom.force, atom.virial);
+  std::vector<double> force(3 * size_t(atom.N)), virial(9 * size_t(atom.N));
+  calc.compute_grad(atom.type, atom.box, atom.position, df_dq, force, virial);
+  return std::make_tuple(std::move(force), std::move(virial));
 }
 
 std::vector<double> NepCalculator::getLatent()
 {
-  calculate();
+  atom.latent.resize(size_t(atom.N) * calc.annmb.num_neurons1);
   calc.find_latent_space(atom.type, atom.box, atom.position, atom.latent);
   return atom.latent;
 }
@@ -229,6 +227,18 @@ PYBIND11_MODULE(nep, m)
     .def(py::init<std::string>())
     .def_readonly("info", &NepCalculator::info)
     .def("setAtoms", &NepCalculator::setAtoms)
+    .def("setAtoms_array", [](NepCalculator& self, std::vector<int> types,
+                               py::array_t<double, py::array::c_style> box,
+                               py::array_t<double, py::array::c_style> xyz) {
+      const int n = static_cast<int>(types.size());
+      if (n <= 0 || box.ndim() != 2 || box.shape(0) != 3 || box.shape(1) != 3 ||
+          xyz.ndim() != 2 || xyz.shape(0) != 3 || xyz.shape(1) != n ||
+          reinterpret_cast<std::uintptr_t>(xyz.data()) % alignof(double) ||
+          reinterpret_cast<std::uintptr_t>(box.data()) % alignof(double))
+        throw py::value_error("Expected aligned arrays of shape (3,3) and (3,N)");
+      self.setAtoms(n, std::move(types), {box.data(), box.data() + 9},
+                    {xyz.data(), xyz.data() + xyz.size()});
+    })
     .def("calculate", &NepCalculator::calculate)
     .def("getPotentialEnergy", &NepCalculator::getPotentialEnergy)
     .def("getForces", &NepCalculator::getForces)
