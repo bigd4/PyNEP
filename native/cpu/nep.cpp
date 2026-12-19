@@ -46,7 +46,9 @@ heat transport, Phys. Rev. B. 104, 104309 (2021).
 namespace
 {
 const int MAX_NEURON = 120; // maximum number of neurons in the hidden layer
-const int NUM_OF_ABC = 80;  // 3 + 5 + 7 + 9 + 11 + 13 + 15 + 17 for L_max = 8
+// Each order l contributes 2*l+1 components. Higher-body terms reuse these sums.
+constexpr int angular_components(int l_max) { return l_max * (l_max + 2); }
+const int NUM_OF_ABC = angular_components(8); // upper bound for local arrays
 const int MAX_NUM_N = 17;   // basis_size_radial+1 = 16+1
 const int MAX_DIM = 103;
 const int MAX_DIM_ANGULAR = 90;
@@ -521,10 +523,10 @@ void calculate_s_one(
   const int L_twice_plus_1 = 2 * L + 1;
   const int L_square_minus_1 = L * L - 1;
   double Fp_factor = 2.0 * Fp[L_minus_1 * n_max_angular_plus_1 + n];
-  s[0] = sum_fxyz[n * NUM_OF_ABC + L_square_minus_1] * C3B[L_square_minus_1] * Fp_factor;
+  s[0] = sum_fxyz[L_square_minus_1] * C3B[L_square_minus_1] * Fp_factor;
   Fp_factor *= 2.0;
   for (int k = 1; k < L_twice_plus_1; ++k) {
-    s[k] = sum_fxyz[n * NUM_OF_ABC + L_square_minus_1 + k] * C3B[L_square_minus_1 + k] * Fp_factor;
+    s[k] = sum_fxyz[L_square_minus_1 + k] * C3B[L_square_minus_1 + k] * Fp_factor;
   }
 }
 
@@ -642,14 +644,15 @@ void accumulate_f12(
 {
   const double fn_original = fn;
   const double fnp_original = fnp;
+  // The per-atom copy has the same packed channel stride as the shared workspace.
+  sum_fxyz += n * angular_components(L_max);
   const double d12inv = 1.0 / d12;
   const double r12unit[3] = {r12[0] * d12inv, r12[1] * d12inv, r12[2] * d12inv};
 
   fnp = fnp * d12inv - fn * d12inv * d12inv;
   fn = fn * d12inv;
   if (num_L >= L_max + 2) {
-    double s1[3] = {
-      sum_fxyz[n * NUM_OF_ABC + 0], sum_fxyz[n * NUM_OF_ABC + 1], sum_fxyz[n * NUM_OF_ABC + 2]};
+    double s1[3] = {sum_fxyz[0], sum_fxyz[1], sum_fxyz[2]};
     get_f12_5body(d12, d12inv, fn, fnp, Fp[(L_max + 1) * n_max_angular_plus_1 + n], s1, r12, f12);
   }
 
@@ -662,9 +665,7 @@ void accumulate_f12(
   fnp = fnp * d12inv - fn * d12inv * d12inv;
   fn = fn * d12inv;
   if (num_L >= L_max + 1) {
-    double s2[5] = {
-      sum_fxyz[n * NUM_OF_ABC + 3], sum_fxyz[n * NUM_OF_ABC + 4], sum_fxyz[n * NUM_OF_ABC + 5],
-      sum_fxyz[n * NUM_OF_ABC + 6], sum_fxyz[n * NUM_OF_ABC + 7]};
+    double s2[5] = {sum_fxyz[3], sum_fxyz[4], sum_fxyz[5], sum_fxyz[6], sum_fxyz[7]};
     get_f12_4body(d12, d12inv, fn, fnp, Fp[L_max * n_max_angular_plus_1 + n], s2, r12, f12);
   }
 
@@ -949,6 +950,7 @@ void find_descriptor_small_box(
   bool calculating_B_projection,
   double* g_B_projection)
 {
+  const int components = angular_components(paramb.L_max);
 #if defined(_OPENMP)
 #pragma omp parallel for
 #endif
@@ -1051,8 +1053,8 @@ void find_descriptor_small_box(
         paramb.L_max, paramb.num_L, paramb.n_max_angular + 1, n, s, q + (paramb.n_max_radial + 1));
       if (!g_sum_fxyz)
         continue;
-      for (int abc = 0; abc < NUM_OF_ABC; ++abc) {
-        g_sum_fxyz[(n * NUM_OF_ABC + abc) * N + n1] = s[abc];
+      for (int abc = 0; abc < components; ++abc) {
+        g_sum_fxyz[(n * components + abc) * N + n1] = s[abc];
       }
     }
 
@@ -1259,7 +1261,7 @@ void find_force_angular_small_box(
     for (int d = 0; d < paramb.dim_angular; ++d) {
       Fp[d] = g_Fp[(paramb.n_max_radial + 1 + d) * N + n1];
     }
-    for (int d = 0; d < (paramb.n_max_angular + 1) * NUM_OF_ABC; ++d) {
+    for (int d = 0; d < (paramb.n_max_angular + 1) * angular_components(paramb.L_max); ++d) {
       sum_fxyz[d] = g_sum_fxyz[d * N + n1];
     }
 
@@ -1644,6 +1646,7 @@ void find_descriptor_for_lammps(
   double& g_total_potential,
   double* g_potential)
 {
+  const int components = angular_components(paramb.L_max);
   for (int ii = 0; ii < N; ++ii) {
     int n1 = g_ilist[ii];
     int t1 = type_map[g_type[n1]]; // from LAMMPS to NEP convention
@@ -1753,8 +1756,8 @@ void find_descriptor_for_lammps(
       }
       find_q(
         paramb.L_max, paramb.num_L, paramb.n_max_angular + 1, n, s, q + (paramb.n_max_radial + 1));
-      for (int abc = 0; abc < NUM_OF_ABC; ++abc) {
-        g_sum_fxyz[(n * NUM_OF_ABC + abc) * nlocal + n1] = s[abc];
+      for (int abc = 0; abc < components; ++abc) {
+        g_sum_fxyz[(n * components + abc) * nlocal + n1] = s[abc];
       }
     }
 
@@ -1924,7 +1927,7 @@ void find_force_angular_for_lammps(
     for (int d = 0; d < paramb.dim_angular; ++d) {
       Fp[d] = g_Fp[(paramb.n_max_radial + 1 + d) * nlocal + n1];
     }
-    for (int d = 0; d < (paramb.n_max_angular + 1) * NUM_OF_ABC; ++d) {
+    for (int d = 0; d < (paramb.n_max_angular + 1) * angular_components(paramb.L_max); ++d) {
       sum_fxyz[d] = g_sum_fxyz[d * nlocal + n1];
     }
 
@@ -2982,7 +2985,7 @@ void NEP3::allocate_memory(const int N)
   // A larger forward-only frame may already have grown the neighbor lists.
   if (num_atoms < N) {
     Fp.resize(N * annmb.dim);
-    sum_fxyz.resize(N * (paramb.n_max_angular + 1) * NUM_OF_ABC);
+    sum_fxyz.resize(N * (paramb.n_max_angular + 1) * angular_components(paramb.L_max));
     num_atoms = N;
   }
 }
@@ -3503,7 +3506,7 @@ void NEP3::compute_for_lammps(
 {
   if (num_atoms < nlocal) {
     Fp.resize(nlocal * annmb.dim);
-    sum_fxyz.resize(nlocal * (paramb.n_max_angular + 1) * NUM_OF_ABC);
+    sum_fxyz.resize(nlocal * (paramb.n_max_angular + 1) * angular_components(paramb.L_max));
     num_atoms = nlocal;
   }
   find_descriptor_for_lammps(
