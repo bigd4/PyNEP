@@ -16,6 +16,7 @@
 
 The default installation builds the CPU extension and has no CUDA dependency.
 Use Python 3.8 or newer, Git and a C++11 compiler for a source install.
+The CPU package requires NumPy 1.24.4 or newer and ASE 3.18 or newer.
 
 ```sh
 pip install git+https://github.com/bigd4/PyNEP.git
@@ -63,7 +64,8 @@ NVIDIA driver, run this command from the repository root.
 python -m pip install ".[gpu]"
 ```
 
-This adds CuPy, the CUDA runtime and NVRTC. If your environment already provides
+This adds CuPy, the CUDA runtime and NVRTC. CuPy may require a newer version
+of NumPy than the CPU package. If your environment already provides
 a working CuPy installation and NVRTC, the regular CPU installation also
 contains the CUDA sources. Avoid installing multiple CuPy variants. Kernels
 are compiled and cached on first use. No separate GPUMD installation or NVCC

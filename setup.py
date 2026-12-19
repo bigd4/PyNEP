@@ -28,8 +28,7 @@ setup(
     license_files=["LICENSE", "native/cuda/upstream/gpumd/LICENSES/*.txt"],
     python_requires=">=3.8",
     install_requires=[
-        "numpy>=1.24.4; python_version < '3.9'",
-        "numpy>=2.0; python_version >= '3.9'",
+        "numpy>=1.24.4",
         "ase>=3.18",
     ],
     extras_require={"gpu": ["cupy-cuda12x>=14.2,<15", "cuda-toolkit[cudart,nvrtc]==12.*"]},

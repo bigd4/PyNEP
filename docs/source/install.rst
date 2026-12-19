@@ -8,9 +8,8 @@ The default installation builds the CPU extension. Use Python 3.8 or newer
 and a C++11 compiler. Installing from Git also requires Git. Run the commands
 in a virtual environment.
 
-* Python 3.8 requires NumPy 1.24.4 or newer.
-* Python 3.9 and later require NumPy 2.0 or newer.
-* All supported versions require ASE 3.18 or newer.
+The CPU package requires NumPy 1.24.4 or newer and ASE 3.18 or newer.
+Pip selects versions compatible with your Python interpreter.
 
 By pip
 ------
@@ -77,7 +76,8 @@ fresh environment, run the following command from the repository root.
 
    python -m pip install ".[gpu]"
 
-This installs CuPy, the CUDA runtime and NVRTC. Kernels compile on first
+This installs CuPy, the CUDA runtime and NVRTC. CuPy may require a newer
+version of NumPy than the CPU package. Kernels compile on first
 use. If your environment already has working CuPy and NVRTC, install the
 default package to avoid mixing CuPy variants. The CUDA sources are
 included in the default package. GPUMD and NVCC are optional.
