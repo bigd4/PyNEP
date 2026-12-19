@@ -1,273 +1,307 @@
-import numpy as np
-from ase.calculators.singlepoint import SinglePointCalculator
-from collections import OrderedDict
-from ase import Atoms
+"""Read and write NEP training sets using ASE's stress and cell conventions."""
+
+from contextlib import ExitStack
+from hashlib import sha256
+from io import StringIO
+import os
+from pathlib import Path
 import re
+import shutil
+from tempfile import TemporaryDirectory
 
-# copy from dpdata-0.2.6:  dpdata/xyz/quip_gap_xyz.py
-# class QuipGapxyzSystems(object): handle_single_xyz_frame
-# dpdata: https://github.com/deepmodeling/dpdata
-def Proc_block(lines):
-    atom_num = int(lines[0].strip('\n').strip())
-    if len(lines) != atom_num + 2:
-        raise RuntimeError("format error, atom_num=={}, {}!=atom_num+2".format(atom_num, len(lines)))
-    data_format_line = lines[1].strip('\n').strip()+str(' ')
-    field_value_pattern= re.compile(r'(?P<key>\S+)=(?P<quote>[\'\"]?)(?P<value>.*?)(?P=quote)\s+')
-    prop_pattern = re.compile(r'(?P<key>\w+?):(?P<datatype>[a-zA-Z]):(?P<value>\d+)')
+import numpy as np
+from ase import Atoms
+from ase.calculators.calculator import PropertyNotImplementedError
+from ase.calculators.singlepoint import SinglePointCalculator
+from ase.io import read
+from ase.io.extxyz import key_val_str_to_dict, output_column_format
 
-    data_format_list= [kv_dict.groupdict() for kv_dict in field_value_pattern.finditer(data_format_line)]
-    field_dict = {}
-    for item in data_format_list:
-        field_dict[item['key'].lower()]=item['value']
 
-    Properties = field_dict['properties']
-    prop_list = [kv_dict.groupdict() for kv_dict in prop_pattern.finditer(Properties)]
+_REFERENCE_GEOMETRY = "_pynep_reference_geometry"
 
-    data_lines = []
-    for line in lines[2:]:
-        data_lines.append(list(filter(bool, line.strip().split())))
-    data_array = np.array(data_lines)
-    used_colomn = 0
 
-    type_array = None
-    coords_array = None
-    Z_array = None
-    force_array = None
-    virials = None
-    for kv_dict in prop_list:
-        if kv_dict['key'] == 'species':
-            if kv_dict['datatype'] != 'S':
-                raise RuntimeError("datatype for species must be 'S' instead of {}".format(kv_dict['datatype']))
-            field_length = int(kv_dict['value'])
-            type_array = data_array[:,used_colomn:used_colomn+field_length].flatten()
-            used_colomn += field_length
-            continue
-        elif kv_dict['key'] == 'pos':
-            if kv_dict['datatype'] != 'R':
-                raise RuntimeError("datatype for pos must be 'R' instead of {}".format(kv_dict['datatype']))
-            field_length = int(kv_dict['value'])
-            coords_array = data_array[:,used_colomn:used_colomn+field_length]
-            used_colomn += field_length
-            continue
-        elif kv_dict['key'] == 'Z':
-            if kv_dict['datatype'] != 'I':
-                raise RuntimeError("datatype for pos must be 'R' instead of {}".format(kv_dict['datatype']))
-            field_length = int(kv_dict['value'])
-            Z_array = data_array[:,used_colomn:used_colomn+field_length].flatten()
-            used_colomn += field_length
-            continue
-        elif kv_dict['key'] == 'force' or kv_dict['key'] == 'forces':
-            if kv_dict['datatype'] != 'R':
-                raise RuntimeError("datatype for pos must be 'R' instead of {}".format(kv_dict['datatype']))
-            field_length = int(kv_dict['value'])
-            force_array = data_array[:,used_colomn:used_colomn+field_length]
-            used_colomn += field_length
-            continue
-        else:
-            raise RuntimeError("unknown field {}".format(kv_dict['key']))
+def _geometry_key(atoms):
+    # Atoms.copy() retains info but drops the SinglePointCalculator.
+    digest = sha256()
+    for array in (atoms.numbers, atoms.positions, atoms.cell, atoms.pbc):
+        digest.update(np.ascontiguousarray(array).view(np.uint8))
+    return digest.hexdigest()
 
-    type_num_dict = OrderedDict()
-    atom_type_list = []
-    type_map = {}
-    temp_atom_max_index = 0
-    if type_array is None:
-        raise RuntimeError("type_array can't be None type, check .xyz file")
-    for ii in type_array:
-        if ii not in type_map:
-            type_map[ii] = temp_atom_max_index
-            temp_atom_max_index += 1
-            temp_atom_index = type_map[ii]
-            atom_type_list.append(temp_atom_index)
-            type_num_dict[ii] = 1
-        else:
-            temp_atom_index = type_map[ii]
-            atom_type_list.append(temp_atom_index)
-            type_num_dict[ii] += 1
-    type_num_list = []
-    for atom_type,atom_num in type_num_dict.items():
-        type_num_list.append((atom_type,atom_num))
-    type_num_array = np.array(type_num_list)
-    if field_dict.get('virial', None):
-        virials = np.array(list(filter(bool,field_dict['virial'].split(' ')))).reshape(3,3).astype('float32')
-    else:
-        virials = None
 
-    cell = np.array(np.array(list(filter(bool,field_dict['lattice'].split(' ')))).reshape(3,3)).astype('float32')
-    positions = np.array(coords_array).astype('float32')
-    symbols = np.array(type_array).astype(str)
+def _numeric(name, value, shape):
+    array = np.asarray(value, dtype=np.float64)
+    if array.shape != shape or not np.isfinite(array).all():
+        raise ValueError(f"{name} must be finite with shape {shape}, got {array.shape}")
+    return array
 
-    d = {}
-    d['energy'] = np.array(field_dict['energy']).astype('float32')
-    if virials is not None:
-        d['stress'] = -virials / np.linalg.det(cell)
-    d['forces'] = np.array(force_array).astype('float32')
 
-    atoms = Atoms(cell=cell, positions=positions, symbols=symbols, pbc=True)
-    calc = SinglePointCalculator(atoms, **d)
-    atoms.info.update(d)
-    atoms.set_calculator(calc)
+def _tensor(name, value):
+    array = np.asarray(value, dtype=np.float64)
+    if array.shape == (6,):
+        # ASE Voigt order xx yy zz yz xz xy (also works with ASE 3.18).
+        array = array[[0, 5, 4, 5, 1, 3, 4, 3, 2]].reshape(3, 3)
+    return _numeric(name, array, (3, 3))
 
+
+def _volume(atoms):
+    volume = abs(np.linalg.det(atoms.cell))
+    if not np.isfinite(volume) or volume == 0:
+        raise ValueError("Converting between virial and stress requires a nonzero cell volume")
+    return volume
+
+
+def _attach(atoms, labels):
+    # Older PyNEP callers read reference labels from info after attaching a model.
+    atoms.calc = SinglePointCalculator(atoms, **labels)
+    atoms.info.update({k: v for k, v in labels.items() if k in ("energy", "forces", "stress")})
+    if labels:
+        atoms.info[_REFERENCE_GEOMETRY] = _geometry_key(atoms)
     return atoms
 
 
-def load_nep(filename, ftype="exyz"):
-    """Read Atoms objects from file
+def Proc_block(lines):
+    """Parse one extended XYZ frame, accepting ASE and GPUMD property names."""
+    n = int(lines[0])
+    if n < 0 or len(lines) != n + 2 or any(not line.strip() for line in lines[2:]):
+        raise ValueError(f"Incomplete extended XYZ frame with {n} atoms")
+    fields = key_val_str_to_dict(lines[1].strip())
+    # ASE treats Lattice, stress and virial as Fortran-order 3x3 arrays.
+    # GPUMD accepts the same keys in lower or mixed case.
+    standard = {"lattice": "Lattice", "properties": "Properties", "pbc": "pbc",
+                "energy": "energy", "stress": "stress", "virial": "virial"}
+    header = {}
+    for key, value in fields.items():
+        key = standard.get(key.lower(), key)
+        if key in ("Lattice", "stress", "virial") and np.shape(value) == (9,):
+            value = np.asarray(value).reshape(3, 3, order="F")
+        header[key] = value
+    virial = header.pop("virial", None)
+    stress = header.pop("stress", None)
+    header.pop(_REFERENCE_GEOMETRY, None)
+    columns = header.get("Properties", "species:S:1:pos:R:3").split(":")
+    widths = list(map(int, columns[2::3]))
+    if len(columns) != 3 * len(widths) or not widths or min(widths) < 1:
+        raise ValueError("Invalid extended XYZ Properties specification")
+    if "pos" not in columns[::3] or not {"species", "Z"}.intersection(columns[::3]):
+        raise ValueError("Extended XYZ requires species or Z and atomic positions")
+    width = sum(widths)
+    if any(len(line.split()) != width for line in lines[2:]):
+        raise ValueError("Atom row does not match the declared extended XYZ columns")
+    # ASE handles per-atom types, optional user columns, cell orientation and PBC.
+    # The parser callback supplies the normalized keys for this frame.
+    atoms = read(StringIO("\n".join(line.rstrip("\r\n") for line in lines) + "\n"),
+                 format="extxyz", index=0, properties_parser=lambda _: header.copy())
+    _numeric("positions", atoms.positions, (n, 3))
+    _numeric("cell", atoms.cell, (3, 3))
+    labels = dict(atoms.calc.results) if atoms.calc is not None else {}
+    energy = labels.get("energy", atoms.info.get("energy"))
+    if energy is not None:
+        labels["energy"] = float(_numeric("energy", energy, ()))
+    force = atoms.arrays.pop("force", None)
+    forces = labels.get("forces", atoms.arrays.get("forces"))
+    if force is not None and forces is not None and not np.array_equal(force, forces):
+        raise ValueError("Conflicting force and forces columns")
+    if forces is not None or force is not None:
+        labels["forces"] = _numeric("forces", forces if forces is not None else force, (n, 3))
+    if virial is not None:
+        # GPUMD's nine virial components are in row order.
+        labels["stress"] = -_tensor("virial", np.asarray(virial).T) / _volume(atoms)
+    elif stress is not None:
+        labels["stress"] = _tensor("stress", stress)
+    return _attach(atoms, labels)
 
-    Args:
-        filename (str): Name of the file to read from
-        ftype (str): Type of the file to read from
 
-    Returns:
-        A list of Atoms objects: frames
-    """
-    if ftype == "nep":
-
-        frames, n_atoms, has_virial = [], [], []
-        with open(filename, 'r') as f:
-            line = f.readline()
-            n_frames = int(line)
-            for _ in range(n_frames):
-                line = f.readline()
-                print(line)
-                n_atoms.append(int(line.split()[0]))
-                has_virial.append(int(line.split()[1]))
-            for i in range(n_frames):
-                d = {}
-                line = f.readline()
-                info = list(map(float, line.split()))
-                d['energy'] = info[0]
-                if has_virial[i] == 1:
-                    xx, yy, zz, xy, yz, zx = info[1:]
-                    virial = np.array([[xx, xy, zx], [xy, yy, yz], [zx, yz, zz]])
-                line = f.readline()
-                cell = np.array(list(map(float, line.split()))).reshape(3, 3)
-                if has_virial[i] == 1:
-                    d['stress'] = -virial / np.linalg.det(cell)
-                symbols, positions, d['forces'] = [], [], []
-                for _ in range(n_atoms[i]):
-                    line = f.readline()
-                    symbols.append(line.split()[0])
-                    positions.append(list(map(float, line.split()[1: 4])))
-                    d['forces'].append(list(map(float, line.split()[4: 7])))
-                d['forces'] = np.array(d['forces'])
-                atoms = Atoms(cell=cell, positions=positions, symbols=symbols, pbc=True)
-                calc = SinglePointCalculator(atoms, **d)
-                atoms.info.update(d)
-                atoms.set_calculator(calc)
-                frames.append(atoms)
-
-    elif ftype == "exyz":
-
-        fin = open(filename, 'r')
-        n_atoms = []
-        p3 = re.compile(r'^\s*(\d+)\s*')
-        block_xyz = []
-        while True:
-            line = fin.readline()
-            if not line:
-                break
-            if p3.match(line):
-                atom_num = int(p3.match(line).group(1))
-                n_atoms.append(atom_num)
-                lines = []
-                lines.append(line)
-                for ii in range(atom_num+1):
-                    lines.append(fin.readline())
-                block_xyz.append(lines)
-        fin.close()
-
-        frames = []
-        n_frames = len(n_atoms)
-        for i in range(n_frames):
-            atoms = Proc_block(block_xyz[i])
-            frames.append(atoms)
-
+def _read_legacy(f):
+    count = int(f.readline())
+    if count < 0:
+        raise ValueError("Negative frame count")
+    sizes = []
+    for _ in range(count):
+        n, virial = map(int, f.readline().split())
+        if n < 0 or virial not in (0, 1):
+            raise ValueError("Invalid legacy NEP frame header")
+        sizes.append((n, virial))
+    frames = []
+    for n, has_virial in sizes:
+        values = _numeric("energy/virial", f.readline().split(), (7 if has_virial else 1,))
+        cell = _numeric("cell", f.readline().split(), (9,)).reshape(3, 3)
+        symbols, positions, forces = [], np.empty((n, 3)), np.empty((n, 3))
+        for i in range(n):
+            row = f.readline().split()
+            xyzf = _numeric("position/force", row[1:], (6,))
+            symbols.append(row[0])
+            positions[i], forces[i] = xyzf[:3], xyzf[3:]
+        atoms = Atoms(symbols, positions=positions, cell=cell, pbc=True)
+        labels = {"energy": float(values[0]), "forces": forces}
+        if has_virial:
+            # File order xx yy zz xy yz zx; ASE Voigt order xx yy zz yz xz xy.
+            labels["stress"] = -_tensor("virial", values[[1, 2, 3, 5, 6, 4]]) / _volume(atoms)
+        frames.append(_attach(atoms, labels))
+    if any(line.strip() for line in f):
+        raise ValueError("Unexpected rows after the last legacy NEP frame")
     return frames
 
 
-def dump_nep(filename, frames, ftype="exyz", dvi_virial=False):
-    """dump data in nep format
+def load_nep(filename, ftype="exyz"):
+    """Return a list of ASE Atoms from an extended XYZ or legacy NEP file."""
+    if ftype not in ("exyz", "nep"):
+        raise ValueError("ftype must be 'exyz' or 'nep'")
+    with open(filename, encoding="utf-8") as f:
+        if ftype == "nep":
+            return _read_legacy(f)
+        frames = []
+        for line in f:
+            if not line.strip():
+                continue
+            n = int(line)
+            frames.append(Proc_block([line] + [f.readline() for _ in range(n + 1)]))
+        return frames
 
-    Args:
-        filename (str): Name of the file to read from
-        frames (list): a list of Atoms objects.
-    """
-    for atoms in frames:
-        for p in ['energy', 'forces', 'stress']:
-            if p not in atoms.info:
-                try:
-                    atoms.info[p] = atoms.calc.get_property(p)
-                except:
-                    pass
 
-    if ftype == "nep":
-
-        with open(filename, 'w') as f:
-            n_frames = len(frames)
-            f.write(str(n_frames) + '\n')
-            for atoms in frames:
-                has_virial = int('stress' in atoms.info)
-                f.write('{} {} \n'.format(len(atoms), has_virial))
-            for atoms in frames:
-                ret = str(atoms.info['energy'])
-                if 'stress' in atoms.info:
-                    if len(atoms.info['stress']) == 6:
-                        virial = -atoms.info['stress'][[0, 1, 2, 5, 3, 4]] * atoms.get_volume()
-                    else:
-                        virial = -atoms.info['stress'][[0, 1, 2, 0, 1, 2], [0, 1, 2, 1, 2, 0]] * atoms.get_volume()
-                    for v in virial:
-                        ret += ' ' + str(v)
-                ret += '\n{:.8e} {:.8e} {:.8e} {:.8e} {:.8e} {:.8e} {:.8e} {:.8e} {:.8e}\n'.format(*atoms.get_cell().reshape(-1))
-                s = atoms.get_chemical_symbols()
-                p = atoms.get_positions()
-                forces = atoms.info['forces']
-                for i in range(len(atoms)):
-                    ret += '{:2} {:>15.8e} {:>15.8e} {:>15.8e} {:>15.8e} {:>15.8e} {:>15.8e}\n'.format(s[i], *p[i], *forces[i])
-                f.write(ret)
-
-    # copy from nep2xyz.py
-    elif ftype == "exyz":
-
-        has_virial = ""
-        no_virial = ""
-        for atoms in frames:
-
-            this_infos = str(int(len(atoms))) + "\n"
-            this_infos += "energy=" + str(atoms.info['energy']) + " "
-            this_infos += "config_type=FromPyNEP "
-            this_infos += "pbc=\"T T T\" "
-            if 'stress' in atoms.info:
-                #print(atoms.info['stress'])
-                #print(len(atoms.info['stress']))
-                if len(atoms.info['stress']) == 6:
-                    virial = -atoms.info['stress'][[0, 5, 4, 5, 1, 3, 4, 3, 2]] * atoms.get_volume()
-                else:
-                    virial = -atoms.info['stress'].reshape(-1) * atoms.get_volume()
-                this_infos += "virial=\"" + " ".join(list(map(str, virial))) + "\" "
-            this_infos += "Lattice=\"" + " ".join(list(map(str, atoms.get_cell().reshape(-1)))) + "\" "
-            this_infos += "Properties=species:S:1:pos:R:3:force:R:3\n"
-
-            for j in range(int(len(atoms))):
-
-                s = atoms.get_chemical_symbols()
-                p = atoms.get_positions()
-                forces = atoms.info['forces']
-                this_infos += '{:2} {:>15.8e} {:>15.8e} {:>15.8e} {:>15.8e} {:>15.8e} {:>15.8e}\n'.format(
-                               s[j], *p[j], *forces[j])
-            if 'stress' in atoms.info:
-                has_virial += this_infos
+def _labels(atoms):
+    calc = atoms.calc
+    _numeric("positions", atoms.positions, (len(atoms), 3))
+    _numeric("cell", atoms.cell, (3, 3))
+    key = atoms.info.get(_REFERENCE_GEOMETRY)
+    stale = key is not None and key != _geometry_key(atoms)
+    if isinstance(calc, SinglePointCalculator) and calc.check_state(atoms):
+        raise ValueError("Single-point labels belong to a different geometry")
+    if stale and calc is None:
+        raise ValueError("Reference labels belong to a different geometry")
+    labels = {}
+    for key in ("energy", "forces", "stress"):
+        # Keep explicit reference labels when a model calculator is attached.
+        # After a geometry change only a current calculator may supply labels.
+        value = None if stale else atoms.info.get(key)
+        if not stale and value is None and key == "forces":
+            value = atoms.arrays.get("forces", atoms.arrays.get("force"))
+        if value is None and calc is not None:
+            try:
+                value = calc.get_property(key, atoms)
+            except PropertyNotImplementedError:
+                pass
+        if value is not None:
+            if key == "stress":
+                labels[key] = _tensor(key, value)
             else:
-                no_virial += this_infos
+                labels[key] = _numeric(key, value, () if key == "energy" else (len(atoms), 3))
+    if not stale and "virial" in atoms.info:
+        labels["stress"] = -_tensor("virial", atoms.info["virial"]) / _volume(atoms)
+    return labels
 
-        if dvi_virial == True:
-            fho = open(f"has_virial_{filename}", 'w')
-            fho.write(has_virial)
-            fho.close()
-            fno = open(f"no_virial_{filename}", 'w')
-            fno.write(no_virial)
-            fno.close()
+
+def _write_xyz(f, atoms, labels):
+    # Keep original frame metadata (e.g. GPUMD weights) and user atom arrays.
+    info = {k: v for k, v in atoms.info.items()
+            if k not in ("energy", "forces", "stress", "virial", _REFERENCE_GEOMETRY)}
+    info.setdefault("config_type", "FromPyNEP")
+    if "energy" in labels:
+        info["energy"] = float(labels["energy"])
+    if "stress" in labels:
+        if np.linalg.det(atoms.cell) == 0:
+            info["stress"] = labels["stress"]
         else:
-            fo = open(filename, 'w')
-            fo.write(has_virial)
-            fo.write(no_virial)
-            fo.close()
+            info["virial"] = (-labels["stress"] * _volume(atoms)).T
+    # ASE 3.18's header writer expands strings into space-separated characters.
+    text_info = {k: info.pop(k) for k in list(info) if isinstance(info[k], str)}
+    geometry = Atoms(cell=atoms.cell, pbc=atoms.pbc, info=info)
+    arrays = {"symbols": np.asarray(atoms.get_chemical_symbols(), dtype=str), "positions": atoms.positions}
+    if "forces" in labels:
+        arrays["forces"] = labels["forces"]
+    arrays.update({k: v for k, v in atoms.arrays.items()
+                   if k not in ("numbers", "positions", "force", "forces")})
+    header, _, _, fmt = output_column_format(geometry, list(arrays), arrays)
+    for key, value in text_info.items():
+        if any(c in key or c in value for c in "\r\n"):
+            raise ValueError("Extended XYZ header strings must fit on one line")
+        qkey = key.replace("\\", "\\\\").replace('"', '\\"')
+        qvalue = value.replace("\\", "\\\\").replace('"', '\\"')
+        if not re.fullmatch(r"[\w.-]+", qkey):
+            qkey = f'"{qkey}"'
+        header += f' {qkey}="{qvalue}"'
+    # ASE's default XYZ format rounds real-valued atom columns to eight decimals.
+    fmt = re.sub(r"%[-+ 0#\d.]*[fFeEgG]", "%.17g", fmt)
+    f.write(f"{len(atoms)}\n{header}\n")
+    cols = [c for a in arrays.values() for c in (a.T if a.ndim == 2 else (a,))]
+    for row in zip(*cols):
+        f.write(fmt % row)
+
+
+def _write_legacy(f, atoms, labels):
+    if not atoms.pbc.all():
+        raise ValueError("Legacy NEP has no PBC flags; use exyz for nonperiodic directions")
+    if "energy" not in labels or "forces" not in labels:
+        raise ValueError("Legacy NEP requires energy and one force vector per atom")
+    fields = [labels["energy"]]
+    if "stress" in labels:
+        v = -labels["stress"] * _volume(atoms)
+        if not np.allclose(v, v.T, rtol=1e-12, atol=1e-14):
+            raise ValueError("Legacy NEP stores only six components of a symmetric virial")
+        fields.extend(v[[0, 1, 2, 0, 1, 2], [0, 1, 2, 1, 2, 0]])
+    f.write(" ".join(format(x, ".17g") for x in fields) + "\n")
+    f.write(" ".join(format(x, ".17g") for x in np.asarray(atoms.cell).flat) + "\n")
+    for symbol, pos, force in zip(atoms.get_chemical_symbols(), atoms.positions, labels["forces"]):
+        f.write(symbol + " " + " ".join(format(x, ".17g") for x in (*pos, *force)) + "\n")
+
+
+def _publish(staged, targets, tmp):
+    # A split export validates and stages both files before replacing either.
+    # Keep the first destination recoverable if the second replacement fails.
+    backup = tmp / "backup"
+    if len(targets) == 2 and targets[0].exists():
+        try:
+            os.link(targets[0], backup)
+        except OSError:
+            shutil.copy2(targets[0], backup)
+    for i, (source, target) in enumerate(zip(staged, targets)):
+        try:
+            os.replace(source, target)
+        except OSError:
+            if i:
+                if backup.exists():
+                    os.replace(backup, targets[0])
+                else:
+                    targets[0].unlink()
+            raise
+
+
+def dump_nep(filename, frames, ftype="exyz", dvi_virial=False):
+    """Write frames in order. Split exyz outputs are siblings of filename.
+
+    Extended XYZ retains per-axis PBC. The legacy NEP format represents only
+    fully periodic frames and requires energy and forces. All outputs are
+    staged before publication so invalid inputs leave existing files intact.
+
+    Reference labels loaded by PyNEP remain in atoms.info even after a new
+    calculator is attached. After changing the geometry, attach a calculator
+    for the new structure or replace the reference labels and remove
+    atoms.info["_pynep_reference_geometry"]. This bookkeeping key is not written.
+    """
+    if ftype not in ("exyz", "nep"):
+        raise ValueError("ftype must be 'exyz' or 'nep'")
+    path = Path(filename)
+    split = ftype == "exyz" and dvi_virial
+    targets = ([path.with_name(tag + path.name) for tag in ("has_virial_", "no_virial_")]
+               if split else [path])
+    with TemporaryDirectory(dir=path.parent, prefix=".pynep-") as folder:
+        tmp = Path(folder)
+        staged = [tmp / str(i) for i in range(len(targets))]
+        if ftype == "nep":
+            headers = []
+            with (tmp / "body").open("w+", encoding="utf-8") as body:
+                for atoms in frames:
+                    labels = _labels(atoms)
+                    _write_legacy(body, atoms, labels)
+                    headers.append(f"{len(atoms)} {int('stress' in labels)}\n")
+                body.seek(0)
+                with staged[0].open("w", encoding="utf-8") as out:
+                    out.write(f"{len(headers)}\n")
+                    out.writelines(headers)
+                    shutil.copyfileobj(body, out)
+        else:
+            with ExitStack() as stack:
+                streams = [stack.enter_context(p.open("w", encoding="utf-8")) for p in staged]
+                for atoms in frames:
+                    labels = _labels(atoms)
+                    _write_xyz(streams[int(split and "stress" not in labels)], atoms, labels)
+        _publish(staged, targets, tmp)
