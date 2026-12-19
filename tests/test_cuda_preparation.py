@@ -11,13 +11,26 @@ from _nep_fixtures import CudaSi, SyntheticSi, write_model
 
 
 class CudaModelTests(SyntheticSi):
-    def test_typewise_cutoff_is_valid_but_unsupported(self):
+    def _typewise_model(self, factors):
         path = self.model.with_name("typewise.txt")
-        text = self.model.read_text().replace("cutoff 5 5 80 80", "cutoff 5 5 80 80 1.5 1.0 0")
-        path.write_text(text)
-        NEP(path)  # CPU accepts this model.
-        with self.assertRaisesRegex(NotImplementedError, "typewise"):
-            _model(path)
+        text = self.model.read_text()
+        path.write_text(text.replace("cutoff 5 5 80 80", f"cutoff 5 5 80 80 {factors}"))
+        return path
+
+    def test_typewise_cutoff_is_valid_but_unsupported(self):
+        for factors in ("1.5 1.0 0", "0 0 0"):
+            with self.subTest(factors=factors):
+                path = self._typewise_model(factors)
+                NEP(path)  # CPU accepts this model.
+                with self.assertRaisesRegex(NotImplementedError, "typewise"):
+                    _model(path)
+
+    def test_enabled_typewise_cutoff_requires_positive_angular_factor(self):
+        for angular in (0, -1):
+            with self.subTest(angular=angular):
+                path = self._typewise_model(f"1.5 {angular} 0")
+                with self.assertRaisesRegex(ValueError, "angular cutoff factor"):
+                    _model(path)
 
     def test_malformed_cutoffs_and_truncated_models_are_errors(self):
         path = self.model.with_name("invalid.txt")

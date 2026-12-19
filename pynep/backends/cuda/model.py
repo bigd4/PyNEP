@@ -37,6 +37,9 @@ def _model(path):
     factors = tuple(map(float, rc[5:]))
     if not np.isfinite(factors).all():
         raise ValueError("Expected finite typewise cutoff factors")
+    # A positive radial factor enables both typewise cutoffs on CPU.
+    if factors and factors[0] > 0 and factors[1] <= 0:
+        raise ValueError("Expected a positive angular cutoff factor for typewise cutoffs")
     nr, na = (int(x)+1 for x in row("n_max", 2))
     kr, ka = (int(x)+1 for x in row("basis_size", 2))
     lmax, four, five = map(int, row("l_max", 3))
