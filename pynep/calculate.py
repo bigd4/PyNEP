@@ -82,7 +82,12 @@ class NEP(Calculator):
 
     def get_descriptor(self, atoms):
         if self._gpu is not None:
-            return self.get_descriptors_batch([atoms]).get()
+            # Commit the ASE state only after the device call succeeds.
+            descriptor = self.get_descriptors_batch([atoms]).get()
+            if self.results and self.check_state(atoms):
+                self.results.clear()
+            Calculator.calculate(self, atoms, None, None)
+            return descriptor
         if self.results and self.check_state(atoms):
             self.results.clear()
         Calculator.calculate(self, atoms, None, None)

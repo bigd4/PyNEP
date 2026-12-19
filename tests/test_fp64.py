@@ -143,6 +143,26 @@ class DeviceTest(SyntheticSi):
             np.testing.assert_allclose(gpu.get_property(key, self.frames[1]),
                                        cpu.get_property(key, self.frames[1]), atol=2e-12, rtol=2e-12)
 
+    def test_implicit_energy_after_single_descriptor(self):
+        a, b = self.frames[:2]
+        expected = NEP(self.model).get_potential_energy(b)
+        for device in ("cpu", "cuda"):
+            with self.subTest(device=device):
+                calc = NEP(self.model, device=device)
+                previous = calc.get_potential_energy(a)
+                self.assertNotAlmostEqual(previous, expected)
+                calc.get_descriptors_batch([b])
+                self.assertAlmostEqual(calc.get_potential_energy(), previous)
+                calc.get_descriptor(b)
+                self.assertAlmostEqual(calc.get_potential_energy(), expected)
+                self.assertAlmostEqual(calc.get_potential_energy(b), expected)
+                if device == "cuda":
+                    invalid = a.copy()
+                    invalid.pbc = False
+                    with self.assertRaises(ValueError):
+                        calc.get_descriptor(invalid)
+                    self.assertAlmostEqual(calc.get_potential_energy(), expected)
+
     def test_invalid_batch(self):
         gpu = NEP(self.model, device="cuda")
         for field in ("pbc", "overlap", "type"):
