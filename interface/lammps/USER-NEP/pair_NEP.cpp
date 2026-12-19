@@ -1,19 +1,14 @@
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <fstream>
+#include <algorithm>
+#include <cstring>
 #include <vector>
 #include "pair_NEP.h"
 #include "atom.h"
 #include "force.h"
 #include "comm.h"
-#include "neighbor.h"
-#include "neigh_request.h"
-#include "neigh_list.h"
 #include "memory.h"
 #include "error.h"
 #include "domain.h"
+#include "update.h"
 #include "nep.h"
 
 using namespace LAMMPS_NS;
@@ -25,7 +20,7 @@ PairNEP::PairNEP(LAMMPS *lmp) : Pair(lmp)
 
     single_enable = 0;
 
-    inited = false;
+    no_virial_fdotr_compute = 1;
     allocated = 0;
 }
 
@@ -56,32 +51,42 @@ void PairNEP::allocate()
 
 void PairNEP::coeff(int narg, char **arg)
 {
+    if ((narg != 2 && narg != atom->ntypes + 2) ||
+        std::strcmp(arg[0], "*") || std::strcmp(arg[1], "*"))
+        error->all(FLERR, "Pair nep expects pair_coeff * * [element for each atom type]");
+    elements.assign(arg + 2, arg + narg);
     if (!allocated) allocate();
 }
 
 void PairNEP::settings(int narg, char **arg)
 {
     if (narg != 1) error->all(FLERR, "Illegal pair_style command");
-    strcpy(model_filename, arg[0]);
+    model_filename = arg[0];
 }
 
 void PairNEP::init_style()
 {
-    int irequest = neighbor->request(this,instance_me);
-    neighbor->requests[irequest]->half = 0;
-    neighbor->requests[irequest]->full = 1;
-    
-    // if (inited) ~nep_model();
+    if (comm->nprocs != 1) error->all(FLERR, "Pair nep requires one MPI rank");
+    if (domain->dimension != 3 || !domain->xperiodic || !domain->yperiodic || !domain->zperiodic)
+        error->all(FLERR, "Pair nep requires a fully periodic three-dimensional box");
+    if (std::strcmp(update->unit_style, "metal"))
+        error->all(FLERR, "Pair nep requires metal units");
     nep_model = NEP3(model_filename);
-    inited = true;
-    cutoff = nep_model.paramb.rc_radial;
-    cutoffsq = cutoff * cutoff;
-    int n = atom->ntypes;
-    for (int i=1; i<=n; i++)
-        for (int j=1; j<=n; j++)
-            cutsq[i][j] = cutoffsq;
-
-    if (comm->nprocs != 1) error->all(FLERR, "no parallel plz");
+    if (nep_model.paramb.model_type != 0)
+        error->all(FLERR, "Pair nep requires an energy potential");
+    const auto &species = nep_model.element_list;
+    if (elements.empty() && atom->ntypes > static_cast<int>(species.size()))
+        error->all(FLERR, "Pair nep needs an explicit element mapping for these atom types");
+    type_map.resize(atom->ntypes + 1);
+    for (int i = 1; i <= atom->ntypes; ++i) {
+        if (elements.empty()) type_map[i] = i - 1;
+        else {
+            auto it = std::find(species.begin(), species.end(), elements[i - 1]);
+            if (it == species.end()) error->all(FLERR, "Pair nep element is absent from the model");
+            type_map[i] = static_cast<int>(it - species.begin());
+        }
+    }
+    cutoff = std::max(nep_model.paramb.rc_radial, nep_model.paramb.rc_angular);
 }
 
 double PairNEP::init_one(int i, int j)
@@ -91,13 +96,13 @@ double PairNEP::init_one(int i, int j)
 
 void PairNEP::compute(int eflag, int vflag)
 {
-    if (eflag || vflag) ev_setup(eflag,vflag);
-    else evflag = vflag_fdotr = eflag_global = eflag_atom = 0;
+    ev_init(eflag, vflag);
 
     double **x  = atom->x;
     double **f  = atom->f;
     int *atom_type_   = atom->type; 
-    int n_atoms = list->inum;
+    int n_atoms = atom->nlocal;
+    if (n_atoms == 0) return;
 
     std::vector<double> lattice(9);
     lattice[0] = domain->xprd; lattice[3] = 0.0;          lattice[6] = 0.0;
@@ -111,7 +116,7 @@ void PairNEP::compute(int eflag, int vflag)
         position[i]           = x[i][0];
         position[i+n_atoms]   = x[i][1];
         position[i+n_atoms*2] = x[i][2];
-        atom_type[i] = atom_type_[i] - 1;
+        atom_type[i] = type_map[atom_type_[i]];
     }
 
     std::vector<double> nep_energies(n_atoms);
@@ -122,9 +127,9 @@ void PairNEP::compute(int eflag, int vflag)
 
     for (int i=0; i<n_atoms; i++)
     {
-        f[i][0] = nep_forces[i];
-        f[i][1] = nep_forces[i+n_atoms];
-        f[i][2] = nep_forces[i+n_atoms*2];
+        f[i][0] += nep_forces[i];
+        f[i][1] += nep_forces[i+n_atoms];
+        f[i][2] += nep_forces[i+n_atoms*2];
     }
 
     if (eflag)
