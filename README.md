@@ -12,47 +12,127 @@
     + Farthest Point Sampling
 ## Installation
 
-### Requirements
+### By pip
 
+The default installation builds the CPU extension and has no CUDA dependency.
+Use Python 3.8 or newer, Git and a C++11 compiler for a source install.
 
-|  Package  | version |
-|  ----  | ----  |
-| [Python](https://www.python.org/) | >=     3.8 |
-| [NumPy](https://docs.scipy.org/doc/numpy/reference/) | >= 2.0 |
-|[SciPy](https://docs.scipy.org/doc/scipy/reference/)|>=     1.1|
-|[ase](https://wiki.fysik.dtu.dk/ase/index.html)|>=     3.18.0|
-
-
-### By pip 
-
-```shell
-$ pip install git+https://github.com/bigd4/PyNEP.git
+```sh
+pip install git+https://github.com/bigd4/PyNEP.git
 ```
 
-### By setup.py 
+### By setup.py
 
-```shell
-$ git clone --recursive https://github.com/bigd4/PyNEP.git
-$ cd PyNEP
-$ python setup.py install
+A recursive clone includes the pinned pybind11 headers. The original direct
+installation still works with setuptools in your Python environment.
+
+```sh
+git clone --recursive https://github.com/bigd4/PyNEP.git
+cd PyNEP
+python setup.py install
 ```
 
-### From Source
+You can also run `python -m pip install .` from a checkout. Pip installs the
+build dependencies in its build environment.
 
-```shell
-$ git clone --recursive https://github.com/bigd4/PyNEP.git
-$ cd PyNEP/nep_cpu
-$ mkdir build
-$ cd build
-$ cmake .. && make
-$ cp nep.so ../../PyNEP
+### From source with CMake
+
+For the standalone CPU build, install the Python requirements and use CMake
+3.15 or newer. On Linux, starting in a recursive checkout, run
+
+```sh
+python -m pip install -r requirements.txt
+cd nep_cpu
+mkdir build && cd build
+cmake ..
+make
+cmake --install . --prefix ../..
+cd ../..
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-Add `pynep` to your [`PYTHONPATH`](https://wiki.fysik.dtu.dk/ase/install.html#envvar-PYTHONPATH) environment variable in your `~/.bashrc` file.
+The install step copies the extension with its Python ABI suffix into
+`pynep/`. A checkout without submodules can use an installed pybind11 package.
 
-```shell
-$ export PYTHONPATH=<path-to-pynep-package>:$PYTHONPATH
+### Optional CUDA backend
+
+To enable the CUDA 12 backend with Python 3.10 or newer and a compatible
+NVIDIA driver, run this command from the repository root.
+
+```sh
+python -m pip install ".[gpu]"
 ```
+
+This adds CuPy, the CUDA runtime and NVRTC. If your environment already provides
+a working CuPy installation and NVRTC, the regular CPU installation also
+contains the CUDA sources. Avoid installing multiple CuPy variants. Kernels
+are compiled and cached on first use. No separate GPUMD installation or NVCC
+is required.
+
+## Batch descriptors and parameter gradients
+
+```python
+from ase.io import read
+from pynep.calculate import NEP
+
+frames = read("train.xyz", index=":64", format="extxyz")
+calc = NEP("nep.txt", device="cuda")
+q = calc.get_descriptors_batch(frames)       # scaled FP64 CuPy array
+B = calc.get_B_projection_batch(frames)      # FP64 CuPy array, directly from geometry
+# To reuse q for a shared ANN (NEP3 or single-element NEP4)
+B_from_q = calc.project_descriptors(q)
+```
+
+Choose either gradient call in production. For a multi-element NEP4 model,
+`project_descriptors(q, types)` expects a contiguous int32 device array containing
+per-atom zero-based model element indices. The geometry call determines them
+automatically. Rows follow frame order, then atom order. Each hidden unit contributes
+`q.shape[1] + 2` entries to a row of B, matching CPU PyNEP. No output-layer
+constant is included. B is the derivative of the atomic ANN energy with respect
+to the network parameters. The separate force-related `get_descriptor_grad`
+method remains on CPU.
+
+Default `NEP("nep.txt")` keeps the existing CPU API. Batch results on CPU and
+single-frame ASE results on either backend are NumPy arrays. Energy, force, stress
+and latent-space calculations use the CPU. CUDA accelerates descriptors and
+B_projection for fully periodic, nonsingular cells with legacy single-hidden-layer
+NEP3/NEP4 potentials, including fixed ZBL. The implementation expects standard
+cutoffs (no typewise factors) and rejects unsupported models. It tiles periodic
+images per structure, targeting many small structures. Cost grows quadratically
+in atoms per structure. Split a large list of frames to control memory. Full B
+requires 8 times the number of rows times the number of columns in bytes.
+A single calculator should be used by one worker on its original device.
+
+### Validation and upstream files
+
+With PyNEP installed in a virtual environment, run these checks from the
+repository root. The tests generate their own models and structures. Device
+tests are skipped when CuPy or a CUDA device is unavailable.
+
+```sh
+python tools/sync_gpumd.py --check
+python -I -m unittest discover -s tests
+```
+
+For the optional [Si GAP-18](https://gitlab.com/brucefan1983/nep-data/-/tree/face5eed17366eb366cd507714adc48142da5d21/2022_Fan_Si_GAP2018/3b)
+benchmark, supply a directory containing `train.xyz` and the single-element
+NEP3 model as `nep_pynep.txt` (55 descriptors, 50 hidden units). Use the
+five-field cutoff line `cutoff 5 5 53 53`. The script compares native CPU and
+GPU results in FP64. The full gradient alone occupies 3.92 GB. Use
+`--limit 10` for a smaller check, or `--workers 12` for the Linux multiprocess
+baseline.
+
+```sh
+python benchmarks/si_fp64.py --inputs /path/to/Si --repeat 5 --output si.json
+```
+
+The pinned GPUMD headers and license notices are in `pynep/gpu/upstream`.
+The compiler promotes the constants and operations used by the descriptor
+helpers to double and uses CPU PyNEP's value of pi. Batch geometry, periodic
+images and B projection are implemented in `pynep/gpu/batch.cu`. Maintainers
+can refresh the snapshot with `python tools/sync_gpumd.py --update REF` or add a
+source entry with `--add src/path/file.cuh`. Review the promoted functions and
+run the numerical tests before publishing an update.
 
 ## File format conversion
 

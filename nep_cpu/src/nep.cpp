@@ -28,6 +28,11 @@ heat transport, Phys. Rev. B. 104, 104309 (2021).
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
+#ifdef _MSC_VER
+#include <codecvt>
+#include <locale>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
@@ -2469,7 +2474,11 @@ void find_neighbor_list_small_box(
 std::vector<std::string> get_tokens(std::ifstream& input)
 {
   std::string line;
-  std::getline(input, line);
+  do {
+    if (!std::getline(input, line))
+      throw std::invalid_argument("Incomplete NEP model");
+  } while (line.find_first_not_of(" \t\r") == std::string::npos ||
+           line[line.find_first_not_of(" \t\r")] == '#');
   std::istringstream iss(line);
   std::vector<std::string> tokens{
     std::istream_iterator<std::string>{iss}, std::istream_iterator<std::string>{}};
@@ -2495,7 +2504,7 @@ int get_int_from_token(const std::string& token, const char* filename, const int
     std::cout << "    File:          " << filename << std::endl;
     std::cout << "    Line:          " << line << std::endl;
     std::cout << "    Error message: " << e.what() << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
   return value;
 }
@@ -2510,7 +2519,7 @@ double get_double_from_token(const std::string& token, const char* filename, con
     std::cout << "    File:          " << filename << std::endl;
     std::cout << "    Line:          " << line << std::endl;
     std::cout << "    Error message: " << e.what() << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
   return value;
 }
@@ -2524,10 +2533,15 @@ NEP3::NEP3(const std::string& potential_filename) { init_from_file(potential_fil
 
 void NEP3::init_from_file(const std::string& potential_filename, const bool is_rank_0)
 {
+#ifdef _MSC_VER
+  // Python supplies UTF-8. A narrow Windows stream uses the active code page.
+  std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
+  std::ifstream input(converter.from_bytes(potential_filename).c_str());
+#else
   std::ifstream input(potential_filename);
+#endif
   if (!input.is_open()) {
-    std::cout << "Failed to open " << potential_filename << std::endl;
-    exit(1);
+    throw std::runtime_error("Failed to open " + potential_filename);
   }
 
   // nep3 1 C
@@ -2535,7 +2549,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
   if (tokens.size() < 3) {
     print_tokens(tokens);
     std::cout << "The first line of nep.txt should have at least 3 items." << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
   if (tokens[0] == "nep3") {
     paramb.model_type = 0;
@@ -2584,7 +2598,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
     print_tokens(tokens);
     std::cout << "The first line of nep.txt should have " << paramb.num_types << " atom symbols."
               << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
 
   element_list.resize(paramb.num_types);
@@ -2607,7 +2621,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
     if (tokens.size() != 3) {
       print_tokens(tokens);
       std::cout << "This line should be zbl rc_inner rc_outer." << std::endl;
-      exit(1);
+      throw std::invalid_argument("Malformed NEP model header or parameter");
     }
     zbl.rc_inner = get_double_from_token(tokens[1], __FILE__, __LINE__);
     zbl.rc_outer = get_double_from_token(tokens[2], __FILE__, __LINE__);
@@ -2622,7 +2636,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
     print_tokens(tokens);
     std::cout << "This line should be cutoff rc_radial rc_angular MN_radial MN_angular "
                  "[radial_factor] [angular_factor] [zbl_factor].\n";
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
   paramb.rc_radial = get_double_from_token(tokens[1], __FILE__, __LINE__);
   paramb.rc_angular = get_double_from_token(tokens[2], __FILE__, __LINE__);
@@ -2645,7 +2659,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
   if (tokens.size() != 3) {
     print_tokens(tokens);
     std::cout << "This line should be n_max n_max_radial n_max_angular." << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
   paramb.n_max_radial = get_int_from_token(tokens[1], __FILE__, __LINE__);
   paramb.n_max_angular = get_int_from_token(tokens[2], __FILE__, __LINE__);
@@ -2656,7 +2670,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
     print_tokens(tokens);
     std::cout << "This line should be basis_size basis_size_radial basis_size_angular."
               << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
   paramb.basis_size_radial = get_int_from_token(tokens[1], __FILE__, __LINE__);
   paramb.basis_size_angular = get_int_from_token(tokens[2], __FILE__, __LINE__);
@@ -2666,7 +2680,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
   if (tokens.size() != 4) {
     print_tokens(tokens);
     std::cout << "This line should be l_max l_max_3body l_max_4body l_max_5body." << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
 
   paramb.L_max = get_int_from_token(tokens[1], __FILE__, __LINE__);
@@ -2688,7 +2702,7 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
   if (tokens.size() != 3) {
     print_tokens(tokens);
     std::cout << "This line should be ANN num_neurons 0." << std::endl;
-    exit(1);
+    throw std::invalid_argument("Malformed NEP model header or parameter");
   }
   annmb.num_neurons1 = get_int_from_token(tokens[1], __FILE__, __LINE__);
   annmb.dim = (paramb.n_max_radial + 1) + paramb.dim_angular;

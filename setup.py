@@ -1,58 +1,50 @@
-import os, sys
-from setuptools import setup, find_packages
-from setuptools.command.build_ext import build_ext
-from pynep import __version__
+from importlib.util import find_spec
+from pathlib import Path
+from runpy import run_path
+import sys
 
-DIR = os.path.abspath(os.path.dirname(__file__))
-sys.path.append(os.path.join(DIR, "pybind11"))
+from setuptools import find_packages, setup
+
+ROOT = Path(__file__).resolve().parent
+# The outer submodule directory is a namespace package until we add its root.
+# A PEP 517 build already has pybind11 installed in the build environment.
+spec = find_spec("pybind11")
+if spec is None or spec.origin is None:
+    sys.path.insert(0, str(ROOT / "pybind11"))
 from pybind11.setup_helpers import Pybind11Extension
 
-del sys.path[-1]
-
-
-# Avoid a gcc warning below:
-# cc1plus: warning: command line option ‘-Wstrict-prototypes’ is valid
-# for C/ObjC but not for C++
-class BuildExt(build_ext):
-    def build_extensions(self):
-        # Check if the compiler is a GCC variant
-        if self.compiler.compiler_type == "unix":
-            if "-Wstrict-prototypes" in self.compiler.compiler_so:
-                self.compiler.compiler_so.remove("-Wstrict-prototypes")
-            if "-Wsign-compare" in self.compiler.compiler_so:
-                self.compiler.compiler_so.remove("-Wsign-compare")
-                self.compiler.compiler_so.append("-Wno-sign-compare")
-        # Add conditions for other compiler types if necessary
-        super().build_extensions()
-
-
-# generatenew
-module_Nep = Pybind11Extension(
-    "pynep.nep",
-    sources=["nep_cpu/src/pynep.cpp", "nep_cpu/src/nep.cpp"],
-    extra_compile_args=["-std=c++11"],
-)
-
-with open("README.md") as f:
-    long_description = f.read()
 
 setup(
     name="pynep",
-    version=__version__,
+    version=run_path(str(ROOT / "pynep" / "__init__.py"))["__version__"],
     author="Fan ZheYong, Wang Junjie",
     author_email="141120108@smail.nju.edu",
-    url="https://git.nju.edu.cn/gaaooh/magus",
-    packages=find_packages(),
+    url="https://github.com/bigd4/PyNEP",
+    description="Python tools for neuroevolution potentials",
+    long_description=(ROOT / "README.md").read_text(encoding="utf-8"),
+    long_description_content_type="text/markdown",
+    license="MIT AND GPL-3.0-or-later AND LGPL-3.0-or-later",
+    license_files=["LICENSE", "pynep/gpu/upstream/gpumd/LICENSES/*.txt"],
     python_requires=">=3.8",
     install_requires=[
-        "numpy>=2.0",
+        "numpy>=1.24.4; python_version < '3.9'",
+        "numpy>=2.0; python_version >= '3.9'",
         "ase>=3.18",
     ],
-    license="MIT",
-    description="PyNEP: Python tools for NEP",
-    long_description=long_description,
-    long_description_content_type="text/markdown",
-    ext_modules=[module_Nep],
-    cmdclass={"build_ext": BuildExt},
-    # entry_points={"console_scripts": [""]},
+    extras_require={"gpu": ["cupy-cuda12x>=14.2,<15", "cuda-toolkit[cudart,nvrtc]==12.*"]},
+    packages=find_packages(include=["pynep", "pynep.*"]),
+    package_data={
+        "pynep.gpu": [
+            "*.cu", "upstream/gpumd.lock.json", "upstream/gpumd/src/**/*",
+            "upstream/gpumd/LICENSES/*.txt",
+        ],
+    },
+    ext_modules=[
+        Pybind11Extension(
+            "pynep.nep",
+            sources=["nep_cpu/src/pynep.cpp", "nep_cpu/src/nep.cpp"],
+            depends=["nep_cpu/src/nep.h", "nep_cpu/src/dftd3para.h"],
+            cxx_std=11,
+        ),
+    ],
 )
