@@ -21,8 +21,8 @@ import matplotlib.pyplot as plt
 
 
 calc = NEP('C_2022_NEP3.txt')
-train_data = load_nep('train.in')
-test_data = load_nep('test.in')
+train_data = load_nep('train.in', ftype='nep')
+test_data = load_nep('test.in', ftype='nep')
 train_lat = np.concatenate([calc.get_property('latent', atoms) for atoms in train_data])
 #%%
 # We use 10% testset to calculate the force error and the min distance to train data of each atoms

@@ -12,7 +12,7 @@ import random
 train_ratio = 0.8
 rand = True
 
-train_data = load_nep('train.in')
+train_data = load_nep('train.in', ftype='nep')
 
 nframes = [i for i in range(len(train_data))]
 if rand: random.shuffle(nframes)

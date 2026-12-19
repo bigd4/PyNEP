@@ -32,7 +32,7 @@ write('new.traj', newframes)
 
 
 # swap mutation swap atoms with different type, so the formula won't change
-frames = load_nep('PbTe.in')[::10]
+frames = load_nep('PbTe.in', ftype='nep')[::10]
 print("read {} structures".format(len(frames)))
 
 swap_mutate = Swap(swap_probability=0.1,   # max swap number is swap_probability * N_atoms
