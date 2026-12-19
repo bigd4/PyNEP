@@ -1,6 +1,7 @@
 #include "nep.h"
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -15,6 +16,16 @@
 #include <pybind11/stl.h>
 namespace py = pybind11;
 
+// The native cache is reused by later calls. Give each caller a separate
+// NumPy buffer without converting individual values to Python floats.
+static py::array_t<double> copy_array(const std::vector<double>& values)
+{
+  py::array_t<double> result(static_cast<py::ssize_t>(values.size()));
+  if (!values.empty())
+    std::memcpy(result.mutable_data(), values.data(), values.size() * sizeof(double));
+  return result;
+}
+
 struct Atom {
   int N = 0;
   std::vector<int> type;
@@ -27,6 +38,9 @@ public:
   NepCalculator(std::string);
   void setAtoms(int, std::vector<int>, std::vector<double>, std::vector<double>);
   void calculate();
+  py::tuple efs_arrays(bool with_virials);
+  py::array_t<double> latent_array();
+  py::tuple descriptor_grad_arrays(py::array_t<double, py::array::c_style> weights);
   py::dict info;
   std::vector<double> getPotentialEnergy();
   std::vector<double> getForces();
@@ -41,6 +55,7 @@ public:
   std::tuple<std::vector<double>, std::vector<double>> getDescriptorsGrad(const std::vector<double>& df_dq);
 
 private:
+  void calculate_latent();
   py::array_t<double> geometry_array(bool projection);
   Atom atom;
   NEP3 calc;
@@ -97,6 +112,28 @@ void NepCalculator::calculate()
   }
 }
 
+py::tuple NepCalculator::efs_arrays(bool with_virials)
+{
+  calculate();
+  py::object virials = py::none();
+  if (with_virials)
+    virials = copy_array(atom.virial);
+  return py::make_tuple(copy_array(atom.potential), copy_array(atom.force), virials);
+}
+
+py::tuple NepCalculator::descriptor_grad_arrays(py::array_t<double, py::array::c_style> weights)
+{
+  if (weights.ndim() != 1 || weights.size() != py::ssize_t(atom.N) * calc.annmb.dim)
+    throw py::value_error("Wrong number of descriptor derivatives");
+  // A contiguous NumPy view need not be aligned. Copy its bytes into the
+  // vector required by compute_grad without dereferencing an unaligned double.
+  std::vector<double> input(weights.size());
+  if (!input.empty())
+    std::memcpy(input.data(), weights.data(), input.size() * sizeof(double));
+  auto gradients = getDescriptorsGrad(input);
+  return py::make_tuple(copy_array(std::get<0>(gradients)), copy_array(std::get<1>(gradients)));
+}
+
 std::vector<double> NepCalculator::getPotentialEnergy()
 {
   calculate();
@@ -129,10 +166,21 @@ std::tuple<std::vector<double>, std::vector<double>> NepCalculator::getDescripto
   return std::make_tuple(std::move(force), std::move(virial));
 }
 
-std::vector<double> NepCalculator::getLatent()
+void NepCalculator::calculate_latent()
 {
   atom.latent.resize(size_t(atom.N) * calc.annmb.num_neurons1);
   calc.find_latent_space(atom.type, atom.box, atom.position, atom.latent);
+}
+
+py::array_t<double> NepCalculator::latent_array()
+{
+  calculate_latent();
+  return copy_array(atom.latent);
+}
+
+std::vector<double> NepCalculator::getLatent()
+{
+  calculate_latent();
   return atom.latent;
 }
 
@@ -240,6 +288,10 @@ PYBIND11_MODULE(nep, m)
                     {xyz.data(), xyz.data() + xyz.size()});
     })
     .def("calculate", &NepCalculator::calculate)
+    .def("_get_efs_arrays", &NepCalculator::efs_arrays, py::arg("with_virials"))
+    .def("_get_latent_array", &NepCalculator::latent_array)
+    .def("_get_descriptor_grad_arrays", &NepCalculator::descriptor_grad_arrays,
+         py::arg("weights").noconvert())
     .def("getPotentialEnergy", &NepCalculator::getPotentialEnergy)
     .def("getForces", &NepCalculator::getForces)
     .def("getVirials", &NepCalculator::getVirials)

@@ -107,26 +107,25 @@ class CpuNEP:
 
     def descriptor_grad(self, atoms, weights):
         self.set_atoms(atoms)
-        forces, virials = self.calc.getDescriptorsGrad(weights)
-        return np.asarray(forces).reshape(3, -1).T, _stress(virials, atoms)
+        forces, virials = self.calc._get_descriptor_grad_arrays(np.ascontiguousarray(weights))
+        return forces.reshape(3, -1).T, _stress(virials, atoms)
 
     def evaluate(self, atoms, properties, results):
         """Fill the requested single-frame properties using the same native geometry."""
         self.set_atoms(atoms)
         if any(p in properties for p in ("energy", "energies", "forces", "stress")):
-            self.calc.calculate()
-            energies = np.array(self.calc.getPotentialEnergy())
+            energies, forces, virials = self.calc._get_efs_arrays("stress" in properties)
             results["energy"] = np.sum(energies)
             results["energies"] = energies
-            results["forces"] = np.array(self.calc.getForces()).reshape(3, -1).T
+            results["forces"] = forces.reshape(3, -1).T
             if "stress" in properties:
                 if not atoms.pbc.any():
                     raise PropertyNotImplementedError
-                results["stress"] = _stress(self.calc.getVirials(), atoms)
+                results["stress"] = _stress(virials, atoms)
 
         if "descriptor" in properties:
             results["descriptor"] = self._descriptor_rows(len(atoms))
         if "latent" in properties:
-            results["latent"] = np.array(self.calc.getLatent()).reshape(-1, len(atoms)).T
+            results["latent"] = self.calc._get_latent_array().reshape(-1, len(atoms)).T
         if "B_projection" in properties:
             results["B_projection"] = self._projection_rows(len(atoms))
