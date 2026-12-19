@@ -140,6 +140,13 @@ class NEP(Calculator):
             return self._gpu.project(q, types)
         if types is not None:
             raise NotImplementedError("CPU descriptor-only projection is single-element")
+        # get_descriptor transposes descriptor-major storage. Check alignment
+        # before copying its output into the native projection's row order.
+        if isinstance(q, np.ndarray) and q.ndim == 2 and q.dtype == np.float64:
+            if not q.flags.aligned:
+                raise ValueError("Scaled descriptors must be aligned for double precision")
+            if q.flags.f_contiguous and not q.flags.c_contiguous:
+                q = np.ascontiguousarray(q)
         return self.calc.getProjectionFromDescriptors_array(q)
 
     def get_descriptor_grad(self, atoms, df_dq):

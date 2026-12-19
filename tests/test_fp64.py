@@ -58,6 +58,19 @@ class HostTest(SyntheticSi):
         with self.assertRaises(ValueError):
             calc.project_descriptors(unaligned)
 
+    def test_project_single_frame_descriptors(self):
+        calc = NEP(self.model)
+        atoms = self.frames[1]
+        q = calc.get_descriptor(atoms)
+        expected = calc.get_B_projection_batch([atoms])
+        np.testing.assert_allclose(calc.project_descriptors(q), expected, rtol=2e-13, atol=2e-13)
+        with self.assertRaises(TypeError):
+            calc.project_descriptors(q.astype(np.float32, order="F"))
+        unaligned = np.ndarray(q.shape, dtype=q.dtype, order="F",
+                               buffer=bytearray(q.nbytes + 1), offset=1)
+        with self.assertRaises(ValueError):
+            calc.project_descriptors(unaligned)
+
     def test_model_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "势函数.txt"
