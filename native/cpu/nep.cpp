@@ -166,6 +166,10 @@ void apply_ann_one_layer(
       w0_times_q += w0[n * dim + d] * q[d];
     }
     double x1 = tanh(w0_times_q - b0[n]);
+    latent_space[n] = w1[n] * x1; // also try x1
+    energy += w1[n] * x1;
+    if (!need_B_projection && !energy_derivative)
+      continue;
     double tan_der = 1.0 - x1 * x1;
 
     if (need_B_projection) {
@@ -179,11 +183,11 @@ void apply_ann_one_layer(
       B_projection[n * (dim + 2) + dim + 1] = x1;
     }
 
-    latent_space[n] = w1[n] * x1; // also try x1
-    energy += w1[n] * x1;
-    for (int d = 0; d < dim; ++d) {
-      double y1 = tan_der * w0[n * dim + d];
-      energy_derivative[d] += w1[n] * y1;
+    if (energy_derivative) {
+      for (int d = 0; d < dim; ++d) {
+        double y1 = tan_der * w0[n * dim + d];
+        energy_derivative[d] += w1[n] * y1;
+      }
     }
   }
   energy -= b1[0];
@@ -1045,6 +1049,8 @@ void find_descriptor_small_box(
       }
       find_q(
         paramb.L_max, paramb.num_L, paramb.n_max_angular + 1, n, s, q + (paramb.n_max_radial + 1));
+      if (!g_sum_fxyz)
+        continue;
       for (int abc = 0; abc < NUM_OF_ABC; ++abc) {
         g_sum_fxyz[(n * NUM_OF_ABC + abc) * N + n1] = s[abc];
       }
@@ -1063,7 +1069,9 @@ void find_descriptor_small_box(
         q[d] = q[d] * paramb.q_scaler[d];
       }
 
-      double F = 0.0, Fp[MAX_DIM] = {0.0}, latent_space[MAX_NEURON] = {0.0};
+      double F = 0.0, Fp[MAX_DIM], latent_space[MAX_NEURON] = {0.0};
+      if (g_Fp || calculating_polarizability)
+        std::fill_n(Fp, annmb.dim, 0.0);
 
       if (calculating_polarizability) {
         apply_ann_one_layer(
@@ -1087,7 +1095,7 @@ void find_descriptor_small_box(
         (paramb.version == 5 ? annmb.w1[t1][annmb.num_neurons1] : 0.0);
       apply_ann_one_layer(
         annmb.dim, annmb.num_neurons1, annmb.w0[t1], annmb.b0[t1], annmb.w1[t1], &bias, q, F,
-        Fp, latent_space, calculating_B_projection,
+        g_Fp ? Fp : nullptr, latent_space, calculating_B_projection,
         calculating_B_projection ? g_B_projection + size_t(n1) * annmb.num_neurons1 * (annmb.dim + 2)
                                  : nullptr);
 
@@ -1101,8 +1109,10 @@ void find_descriptor_small_box(
         g_potential[n1] += F;
       }
 
-      for (int d = 0; d < annmb.dim; ++d) {
-        g_Fp[d * N + n1] = Fp[d] * paramb.q_scaler[d];
+      if (g_Fp) {
+        for (int d = 0; d < annmb.dim; ++d) {
+          g_Fp[d * N + n1] = Fp[d] * paramb.q_scaler[d];
+        }
       }
     }
   }
@@ -1438,6 +1448,7 @@ void find_dftd3_coordination_number(
   const double* g_y12,
   const double* g_z12)
 {
+  dftd3.cn.resize(N);
 #if defined(_OPENMP)
 #pragma omp parallel for
 #endif
@@ -1471,6 +1482,8 @@ void add_dftd3_force(
   double* g_force,
   double* g_virial)
 {
+  dftd3.dc6_sum.resize(N);
+  dftd3.dc8_sum.resize(N);
   for (int n1 = 0; n1 < N; ++n1) {
     int z1 = dftd3.atomic_number[g_type[n1]];
     int num_cn_1 = dftd3para::num_cn[z1];
@@ -2951,19 +2964,25 @@ void NEP3::construct_table(double* parameters)
 }
 #endif
 
-void NEP3::allocate_memory(const int N)
+void NEP3::allocate_neighbor_memory(const int N)
 {
-  if (N <= 0 || size_t(N) * (paramb.n_max_angular + 1) * NUM_OF_ABC >
+  if (N <= 0 || size_t(N) * annmb.dim > std::numeric_limits<int>::max() ||
+      size_t(N) * (paramb.n_max_angular + 1) * NUM_OF_ABC >
         std::numeric_limits<int>::max())
     throw std::length_error("Atom count outside the supported range");
   if (NN_radial.size() < size_t(N)) {
     NN_radial.resize(N);
     NN_angular.resize(N);
+  }
+}
+
+void NEP3::allocate_memory(const int N)
+{
+  allocate_neighbor_memory(N);
+  // A larger forward-only frame may already have grown the neighbor lists.
+  if (num_atoms < N) {
     Fp.resize(N * annmb.dim);
     sum_fxyz.resize(N * (paramb.n_max_angular + 1) * NUM_OF_ABC);
-    dftd3.cn.resize(N);
-    dftd3.dc6_sum.resize(N);
-    dftd3.dc8_sum.resize(N);
     num_atoms = N;
   }
 }
@@ -3206,7 +3225,7 @@ void NEP3::compute_dftd3(
     throw std::invalid_argument("Type and virial sizes are inconsistent.");
   }
 
-  allocate_memory(N);
+  allocate_neighbor_memory(N);
 
   for (int n = 0; n < potential.size(); ++n) {
     potential[n] = 0.0;
@@ -3248,7 +3267,7 @@ void NEP3::find_descriptor(
     throw std::invalid_argument("Type and descriptor sizes are inconsistent.");
   }
 
-  allocate_memory(N);
+  allocate_neighbor_memory(N);
 
   const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
@@ -3260,7 +3279,7 @@ void NEP3::find_descriptor(
 #ifdef USE_TABLE_FOR_RADIAL_FUNCTIONS
     gn_radial.data(), gn_angular.data(),
 #endif
-    Fp.data(), sum_fxyz.data(), nullptr, descriptor.data(), nullptr, nullptr, false, nullptr);
+    nullptr, nullptr, nullptr, descriptor.data(), nullptr, nullptr, false, nullptr);
 }
 
 
@@ -3279,7 +3298,7 @@ void NEP3::find_latent_space(
     throw std::invalid_argument("Type and latent_space sizes are inconsistent.");
   }
 
-  allocate_memory(N);
+  allocate_neighbor_memory(N);
 
   const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
@@ -3291,7 +3310,7 @@ void NEP3::find_latent_space(
 #ifdef USE_TABLE_FOR_RADIAL_FUNCTIONS
     gn_radial.data(), gn_angular.data(),
 #endif
-    Fp.data(), sum_fxyz.data(), nullptr, nullptr, latent_space.data(), nullptr, false, nullptr);
+    nullptr, nullptr, nullptr, nullptr, latent_space.data(), nullptr, false, nullptr);
 }
 
 void NEP3::find_B_projection(
@@ -3321,7 +3340,7 @@ void NEP3::find_B_projection_into(
     throw std::invalid_argument("Type and B_projection sizes are inconsistent.");
   }
 
-  allocate_memory(N);
+  allocate_neighbor_memory(N);
   const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
@@ -3332,7 +3351,7 @@ void NEP3::find_B_projection_into(
 #ifdef USE_TABLE_FOR_RADIAL_FUNCTIONS
     gn_radial.data(), gn_angular.data(),
 #endif
-    Fp.data(), sum_fxyz.data(), nullptr, nullptr, nullptr, nullptr, true, B_projection);
+    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, B_projection);
 }
 
 void NEP3::find_dipole(

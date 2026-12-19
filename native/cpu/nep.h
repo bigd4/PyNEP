@@ -200,7 +200,7 @@ public:
     double** virial          // cvatom or nullptr
   );
 
-  int num_atoms = 0;
+  int num_atoms = 0; // Force workspace capacity, also used by the LAMMPS path.
   int num_cells[3];
   double ebox[18];
   ParaMB paramb;
@@ -239,4 +239,7 @@ public:
     const std::string& functional_input,
     const double rc_potential,
     const double rc_coordination_number);
+
+private:
+  void allocate_neighbor_memory(int N);
 };
