@@ -42,13 +42,23 @@ class NEP(Calculator):
         "B_projection",
     ]
 
-    def __init__(self, model_file="nep.txt", **kwargs) -> None:
+    def __init__(self, model_file="nep.txt", *, device="cpu", **kwargs) -> None:
         """Initialize calculator
 
         Args:
             model_file (str, optional): filename of nep model. Defaults to "nep.txt".
+            device: "cpu" (default), or "cuda" for FP64 descriptors and B_projection.
+                The ASE energy, stress and force methods continue using the CPU.
         """
         Calculator.__init__(self, **kwargs)
+        if device not in ("cpu", "cuda"):
+            raise ValueError("device must be 'cpu' or 'cuda'")
+        self.device = device
+        self._gpu = None
+        model_file = os.fspath(model_file)
+        if device == "cuda":
+            from .gpu import CudaNEP
+            self._gpu = CudaNEP(model_file)
         with open(os.devnull, "w") as devnull:
             with contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(
                 devnull
@@ -57,7 +67,7 @@ class NEP(Calculator):
         self.type_dict = {e: i for i, e in enumerate(self.calc.info["element_list"])}
 
     def __repr__(self):
-        info = self.calc.info
+        info = dict(self.calc.info)
         ret = "NEP {} calculator with {} symbols: ".format(
             info["version"], len(self.type_dict)
         )
@@ -71,6 +81,10 @@ class NEP(Calculator):
         return ret
 
     def get_descriptor(self, atoms):
+        if self._gpu is not None:
+            return self.get_descriptors_batch([atoms]).get()
+        if self.results and self.check_state(atoms):
+            self.results.clear()
         Calculator.calculate(self, atoms, None, None)
         symbols = self.atoms.get_chemical_symbols()
         _type = [self.type_dict[k] for k in symbols]
@@ -82,7 +96,50 @@ class NEP(Calculator):
         )
         return ret
 
+    def get_descriptors_batch(self, frames):
+        """Return scaled descriptors in frame/atom order, as NumPy or CuPy rows."""
+        if self._gpu is not None:
+            return self._gpu.descriptors(frames)
+        return self._cpu_rows(frames, False)
+
+    def get_B_projection_batch(self, frames):
+        """Return FP64 ANN parameter gradients, one row per atom, on this backend."""
+        if self._gpu is not None:
+            return self._gpu.gradients(frames)
+        return self._cpu_rows(frames, True)
+
+    def _cpu_rows(self, frames, projection):
+        frames = tuple(frames)
+        if not frames:
+            raise ValueError("Expected a nonempty batch")
+        count = sum(map(len, frames))
+        offset = 0
+        for atoms in frames:
+            if not len(atoms):
+                raise ValueError("Empty structure")
+            self.calc.setAtoms(len(atoms), [self.type_dict[s] for s in atoms.get_chemical_symbols()],
+                               atoms.cell.array.T.ravel().tolist(), atoms.positions.T.ravel().tolist())
+            if projection:
+                block = self.calc.getB_projection_array().reshape(len(atoms), -1)
+            else:
+                block = self.calc.getDescriptors_array().reshape(-1, len(atoms)).T
+            if offset == 0:
+                out = np.empty((count, block.shape[1]), dtype=np.float64)
+            out[offset:offset+len(atoms)] = block
+            offset += len(atoms)
+        return out
+
+    def project_descriptors(self, q, types=None):
+        """Compute B for scaled FP64 q. CUDA NEP4 uses zero-based model type IDs."""
+        if self._gpu is not None:
+            return self._gpu.project(q, types)
+        if types is not None:
+            raise NotImplementedError("CPU descriptor-only projection is single-element")
+        return self.calc.getProjectionFromDescriptors_array(q)
+
     def get_descriptor_grad(self, atoms, df_dq):
+        if self.results and self.check_state(atoms):
+            self.results.clear()
         Calculator.calculate(self, atoms, None, None)
         symbols = self.atoms.get_chemical_symbols()
         _type = [self.type_dict[k] for k in symbols]
@@ -105,7 +162,21 @@ class NEP(Calculator):
         if properties is None:
             properties = self.implemented_properties
 
+        if atoms is None:
+            atoms = self.atoms
+        if self.results and self.check_state(atoms):
+            self.results.clear()
         Calculator.calculate(self, atoms, properties, system_changes)
+        if self._gpu is not None:
+            if "descriptor" in properties or "B_projection" in properties:
+                q, types = self._gpu._descriptors([atoms])
+                if "descriptor" in properties:
+                    self.results["descriptor"] = q.get()
+                if "B_projection" in properties:
+                    self.results["B_projection"] = self._gpu.project(q, types).get()
+                properties = [k for k in properties if k not in ("descriptor", "B_projection")]
+                if not properties:
+                    return
         symbols = self.atoms.get_chemical_symbols()
         _type = [self.type_dict[k] for k in symbols]
         _box = atoms.cell.transpose(1, 0).reshape(-1).tolist()

@@ -1,0 +1,12 @@
+{
+  "commit": "ca4e47aaccc480e30b9b4be342776974d45f4d51",
+  "roots": [
+    "src/utilities/nep_utilities.cuh"
+  ],
+  "sha256": {
+    "LICENSES/GPL-3.0.txt": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+    "LICENSES/LGPL-3.0.txt": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+    "src/utilities/gpu_macro.cuh": "d20f7c5cf7a399f1d683c5471ec3393e4e473e47495a1ceeb6245fb655f6dc40",
+    "src/utilities/nep_utilities.cuh": "3a29c149c9e8f6e234a31afe894d77c41f842e557d878c843185cfe3d0d5fae6"
+  }
+}

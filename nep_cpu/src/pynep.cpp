@@ -1,17 +1,21 @@
 #include "nep.h"
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <time.h>
 
 #include <pybind11/iostream.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 namespace py = pybind11;
 
 struct Atom {
-  int N;
+  int N = 0;
   std::vector<int> type;
   std::vector<double> box, position, potential, force, virial, descriptor, latent, B_projection;
 };
@@ -29,9 +33,14 @@ public:
   std::vector<double> getDescriptors();
   std::vector<double> getLatent();
   std::vector<double> getB_projection();
+  py::array_t<double> getDescriptors_array() { return geometry_array(false); }
+  py::array_t<double> getB_projection_array() { return geometry_array(true); }
+  py::array_t<double> getProjectionFromDescriptors_array(
+    py::array_t<double, py::array::c_style> q) const;
   std::tuple<std::vector<double>, std::vector<double>> getDescriptorsGrad(const std::vector<double>& df_dq);
 
 private:
+  py::array_t<double> geometry_array(bool projection);
   Atom atom;
   NEP3 calc;
   std::string model_file;
@@ -130,6 +139,84 @@ std::vector<double> NepCalculator::getB_projection()
   return atom.B_projection;
 }
 
+py::array_t<double> NepCalculator::geometry_array(bool projection)
+{
+  const size_t n = atom.type.size();
+  if (!n || n != static_cast<size_t>(atom.N) || atom.box.size() != 9 ||
+      atom.position.size() != 3 * n) {
+    throw py::value_error("Call setAtoms with a nonempty, valid structure first");
+  }
+  for (int type : atom.type) {
+    if (type < 0 || type >= calc.paramb.num_types)
+      throw py::value_error("Atom type is not present in the model");
+  }
+  if (projection && (calc.paramb.version == 5 || calc.paramb.model_type != 0))
+    throw py::value_error("B projection requires a NEP3 or NEP4 potential");
+  const size_t width = projection
+    ? static_cast<size_t>(calc.annmb.num_neurons1) * (calc.annmb.dim + 2)
+    : static_cast<size_t>(calc.annmb.dim);
+  if (!width || n > static_cast<size_t>(std::numeric_limits<int>::max()) / width)
+    throw py::value_error("Output exceeds the CPU implementation's index range");
+
+  // NEP3 writes to a vector. Transfer its ownership so the array needs no
+  // copy and stays valid across setAtoms, later calls, and calculator deletion.
+  std::unique_ptr<std::vector<double>> storage(new std::vector<double>());
+  {
+    storage->resize(n * width);
+    if (projection)
+      calc.find_B_projection(atom.type, atom.box, atom.position, *storage);
+    else
+      calc.find_descriptor(atom.type, atom.box, atom.position, *storage);
+  }
+  auto* values = storage.get();
+  py::capsule owner(values, [](void* ptr) { delete static_cast<std::vector<double>*>(ptr); });
+  storage.release();
+  return py::array_t<double>(static_cast<py::ssize_t>(values->size()), values->data(), owner);
+}
+
+py::array_t<double> NepCalculator::getProjectionFromDescriptors_array(
+  py::array_t<double, py::array::c_style> q) const
+{
+  const auto& ann = calc.annmb;
+  const int dim = ann.dim;
+  const int neurons = ann.num_neurons1;
+  const int width = neurons * (dim + 2);
+  if (calc.paramb.model_type != 0 || (calc.paramb.version != 3 && calc.paramb.version != 4) ||
+      (calc.paramb.version == 4 && calc.paramb.num_types != 1)) {
+    throw py::value_error("Expected a NEP3 or single-element NEP4 potential");
+  }
+  if (q.ndim() != 2 || q.shape(1) != dim)
+    throw py::value_error("Expected scaled descriptors with shape (N, model descriptor dimension)");
+  if (reinterpret_cast<std::uintptr_t>(q.data()) % alignof(double) != 0)
+    throw py::value_error("Scaled descriptors must be aligned for double precision");
+  const py::ssize_t count = q.shape(0);
+  py::array_t<double> result({count, static_cast<py::ssize_t>(width)});
+  const double* input = q.data();
+  double* output = result.mutable_data();
+  {
+    py::gil_scoped_release release;
+    for (py::ssize_t i = 0; i < count; ++i) {
+      const double* qi = input + i * dim;
+      for (int h = 0; h < neurons; ++h) {
+        const double* weights = ann.w0[0] + h * dim;
+        double dot = 0.0;
+        for (int d = 0; d < dim; ++d)
+          dot += weights[d] * qi[d];
+        const double activation = std::tanh(dot - ann.b0[0][h]);
+        const double derivative = 1.0 - activation * activation;
+        const double w1 = ann.w1[0][h];
+        // Same w0, b0, w1 column order and product grouping as apply_ann_one_layer.
+        double* row = output + i * width + h * (dim + 2);
+        for (int d = 0; d < dim; ++d)
+          row[d] = derivative * qi[d] * w1;
+        row[dim] = -derivative * w1;
+        row[dim + 1] = activation;
+      }
+    }
+  }
+  return result;
+}
+
 PYBIND11_MODULE(nep, m)
 {
   m.doc() = "nep";
@@ -142,7 +229,13 @@ PYBIND11_MODULE(nep, m)
     .def("getForces", &NepCalculator::getForces)
     .def("getVirials", &NepCalculator::getVirials)
     .def("getDescriptors", &NepCalculator::getDescriptors)
+    .def("getDescriptors_array", &NepCalculator::getDescriptors_array,
+         "Return flat scaled descriptors (descriptor-major). Use one calculator per worker.")
     .def("getDescriptorsGrad", &NepCalculator::getDescriptorsGrad)
     .def("getLatent", &NepCalculator::getLatent)
+    .def("getB_projection_array", &NepCalculator::getB_projection_array,
+         "Return flat parameter gradients (atom-major). Use one calculator per worker.")
+    .def("getProjectionFromDescriptors_array", &NepCalculator::getProjectionFromDescriptors_array,
+         py::arg("q").noconvert(), "Compute shared-ANN parameter gradients from scaled C-contiguous FP64 descriptors.")
     .def("getB_projection", &NepCalculator::getB_projection);
 }

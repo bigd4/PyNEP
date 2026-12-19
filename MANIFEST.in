@@ -1,0 +1,7 @@
+include nep_cpu/CMakeLists.txt nep_cpu/build.sh
+recursive-include nep_cpu/src *.cpp *.h
+include tools/sync_gpumd.py tests/test_sync_gpumd.py
+include benchmarks/si_fp64.py
+include tests/test_fp64.py
+include pynep/gpu/*.cu pynep/gpu/upstream/.gitattributes pynep/gpu/upstream/gpumd.lock.json
+recursive-include pynep/gpu/upstream/gpumd *
