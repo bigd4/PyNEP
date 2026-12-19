@@ -170,7 +170,12 @@ class PhonoCalc:
             if forces.shape != (len(displaced), 3) or not np.isfinite(forces).all():
                 raise ValueError("Expected finite forces with shape (number of atoms, 3)")
             set_of_forces.append(forces - forces.mean(axis=0))
-        phonon.produce_force_constants(forces=np.array(set_of_forces))
+        forces = np.array(set_of_forces)
+        if getattr(getattr(type(phonon), "forces", None), "fset", None) is not None:
+            phonon.forces = forces
+            phonon.produce_force_constants()
+        else:
+            phonon.produce_force_constants(forces=forces)
         self.phonon = phonon
         return phonon.force_constants
 
