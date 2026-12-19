@@ -31,7 +31,7 @@ def split_dataset(dataset, ratio=0.1):
     indices = np.arange(len(dataset))
     np.random.shuffle(indices)
     num = int(len(dataset) * ratio)
-    return dataset[:num], dataset[num:]
+    return [dataset[i] for i in indices[:num]], [dataset[i] for i in indices[num:]]
 d1, d2 = split_dataset(test_data)
 
 d, e = [], []
