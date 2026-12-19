@@ -50,6 +50,7 @@ class CudaNEP:
         self.cp = cp
         self.device = cp.cuda.Device().id
         species, spec, self.rr, self.ra, params, net = _model(model_file)
+        self._cell_cache = None
         self.lookup = np.full(119, -1, dtype=np.int32)
         for i, symbol in enumerate(species):
             self.lookup[atomic_numbers[symbol]] = i
@@ -67,6 +68,20 @@ class CudaNEP:
     def _check_device(self):
         if self.cp.cuda.Device().id != self.device:
             raise ValueError("Use the CUDA device on which this calculator was initialized")
+
+    def _cell_data(self, cells, counts):
+        # Keep just one small batch of host metadata (about 10 KiB at 32 frames).
+        if len(counts) > 32:
+            return _pack_cells(cells, self.rr, counts)
+        cells = np.asarray(cells, dtype=np.float64)
+        # ASE cells may change in place. Snapshot their values and the frame layout.
+        key = (self.rr, counts.tobytes(), cells.tobytes())
+        cached = self._cell_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        packed = _pack_cells(cells, self.rr, counts)
+        self._cell_cache = (key, packed)
+        return packed
 
     def _descriptors(self, frames):
         self._check_device()
@@ -87,7 +102,7 @@ class CudaNEP:
         positions = np.ascontiguousarray(np.concatenate([f.positions for f in frames]), dtype=np.float64)
         if not np.isfinite(positions).all():
             raise ValueError("Nonfinite atomic coordinates")
-        geometry, meta = _pack_cells([f.cell.array for f in frames], self.rr, counts)
+        geometry, meta = self._cell_data([f.cell.array for f in frames], counts)
         ids = np.repeat(np.arange(len(frames), dtype=np.int32), counts)
         q = cp.empty((n, self.dim), dtype=cp.float64)
         flag = cp.zeros(1, dtype=cp.int32)
@@ -110,7 +125,7 @@ class CudaNEP:
         if "descriptor" in properties:
             results["descriptor"] = q.get()
         if "B_projection" in properties:
-            results["B_projection"] = self.project(q, types).get()
+            results["B_projection"] = self._project_validated(q, types).get()
 
     def descriptors(self, frames):
         return self._descriptors(frames)[0]
@@ -130,10 +145,14 @@ class CudaNEP:
                     types.dtype != cp.int32 or not types.flags.c_contiguous or types.data.ptr % 4
                     or types.shape != (len(q),) or int(types.min()) < 0 or int(types.max()) >= self.nt):
                 raise ValueError("Expected contiguous, zero-based int32 model type indices")
-        out = cp.empty((len(q), self.width), dtype=cp.float64)
+        return self._project_validated(q, types)
+
+    def _project_validated(self, q, types):
+        """Project arrays from _descriptors or the checked public project method."""
+        out = self.cp.empty((len(q), self.width), dtype=self.cp.float64)
         self.module.get_function("projection")((len(q),), (128,), (q, self.ann, types, out))
         return out
 
     def gradients(self, frames):
         q, types = self._descriptors(frames)
-        return self.project(q, types)
+        return self._project_validated(q, types)
