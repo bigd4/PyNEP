@@ -95,6 +95,54 @@ class NEPIOTests(unittest.TestCase):
         self.assertEqual(load_nep(self.path)[0].get_potential_energy(), 8.)
         self.assertNotEqual(self.path.read_bytes(), old)
 
+    def test_calculator_replaces_untracked_force_and_virial(self):
+        self.path.write_text(
+            '1\nLattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3:force:R:3 '
+            'energy=1 virial="-64 0 0 0 0 0 0 0 0"\nH 1 0 0 2 0 0\n')
+        atoms = read(self.path, format="extxyz")
+        atoms.positions[0, 0] += 1.
+        atoms.calc = SinglePointCalculator(atoms, energy=10., forces=[[20., 0., 0.]],
+                                           stress=[8., 0., 0., 0., 0., 0.])
+        for ftype in ("exyz", "nep"):
+            with self.subTest(ftype=ftype):
+                dump_nep(self.path, [atoms], ftype=ftype)
+                result, = load_nep(self.path, ftype=ftype)
+                self.assertEqual(result.get_potential_energy(), 10.)
+                np.testing.assert_array_equal(result.get_forces(), atoms.get_forces())
+                np.testing.assert_allclose(result.get_stress(), atoms.get_stress())
+
+    def test_reference_labels_are_not_backfilled_from_predictions(self):
+        source = self.frame(energy=1.)
+        dump_nep(self.path, [source])
+        atoms, = load_nep(self.path)
+        atoms.calc = SinglePointCalculator(atoms, energy=10., forces=np.ones((2, 3)),
+                                           stress=np.ones(6))
+        with patch.object(atoms.calc, "get_property", side_effect=AssertionError):
+            dump_nep(self.path, [atoms], dvi_virial=True)
+        self.assertEqual(load_nep(self.path.with_name("has_virial_frames.xyz")), [])
+        saved, = load_nep(self.path.with_name("no_virial_frames.xyz"))
+        self.assertEqual(saved.get_potential_energy(), 1.)
+        np.testing.assert_array_equal(saved.get_forces(), source.get_forces())
+        self.assertNotIn("stress", saved.calc.results)
+
+        atoms.positions[0, 0] += 1.
+        atoms.calc = SinglePointCalculator(atoms, energy=5.)
+        dump_nep(self.path, [atoms])
+        saved, = load_nep(self.path)
+        self.assertEqual(set(saved.calc.results), {"energy"})
+        self.assertEqual(saved.get_potential_energy(), 5.)
+        with self.assertRaisesRegex(ValueError, "force"):
+            dump_nep(self.path, [atoms], ftype="nep")
+
+    def test_untracked_virial_does_not_fill_missing_stress(self):
+        atoms = self.frame()
+        atoms.info["virial"] = np.eye(3)
+        with self.assertWarnsRegex(UserWarning, "untracked stress"):
+            dump_nep(self.path, [atoms])
+        saved, = load_nep(self.path)
+        self.assertNotIn("stress", saved.calc.results)
+        self.assertIn("virial", atoms.info)
+
     def test_split_order_and_failed_export_preserve_outputs(self):
         frames = [self.frame(1.), self.frame(2., stress=np.zeros(6)), self.frame(3.)]
         dump_nep(self.path, iter(frames))

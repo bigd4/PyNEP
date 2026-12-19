@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 from tempfile import TemporaryDirectory
+import warnings
 
 import numpy as np
 from ase import Atoms
@@ -162,30 +163,39 @@ def _labels(atoms):
     calc = atoms.calc
     _numeric("positions", atoms.positions, (len(atoms), 3))
     _numeric("cell", atoms.cell, (3, 3))
-    key = atoms.info.get(_REFERENCE_GEOMETRY)
-    stale = key is not None and key != _geometry_key(atoms)
+    reference = atoms.info.get(_REFERENCE_GEOMETRY)
+    stale = reference is not None and reference != _geometry_key(atoms)
     if isinstance(calc, SinglePointCalculator) and calc.check_state(atoms):
         raise ValueError("Single-point labels belong to a different geometry")
     if stale and calc is None:
         raise ValueError("Reference labels belong to a different geometry")
+    # Choose once per frame. Never fill missing reference labels from a
+    # prediction or let an old force array or virial override a calculation.
+    use_stored = calc is None or (reference is not None and not stale)
     labels = {}
     for key in ("energy", "forces", "stress"):
-        # Keep explicit reference labels when a model calculator is attached.
-        # After a geometry change only a current calculator may supply labels.
-        value = None if stale else atoms.info.get(key)
-        if not stale and value is None and key == "forces":
-            value = atoms.arrays.get("forces", atoms.arrays.get("force"))
-        if value is None and calc is not None:
+        stored = atoms.info.get(key)
+        if key == "forces" and stored is None:
+            stored = atoms.arrays.get("forces", atoms.arrays.get("force"))
+        if use_stored:
+            value = stored
+        else:
             try:
                 value = calc.get_property(key, atoms)
             except PropertyNotImplementedError:
-                pass
+                # ASE can split a single frame between calculator and metadata.
+                # Without a geometry key we cannot safely date the latter.
+                has_virial = key == "stress" and "virial" in atoms.info
+                if reference is None and (stored is not None or has_virial):
+                    warnings.warn(f"Ignoring untracked {key} missing from the calculator. "
+                                  "Use load_nep to preserve reference labels.", stacklevel=3)
+                continue
         if value is not None:
             if key == "stress":
                 labels[key] = _tensor(key, value)
             else:
                 labels[key] = _numeric(key, value, () if key == "energy" else (len(atoms), 3))
-    if not stale and "virial" in atoms.info:
+    if use_stored and "virial" in atoms.info:
         labels["stress"] = -_tensor("virial", atoms.info["virial"]) / _volume(atoms)
     return labels
 
@@ -272,10 +282,12 @@ def dump_nep(filename, frames, ftype="exyz", dvi_virial=False):
     fully periodic frames and requires energy and forces. All outputs are
     staged before publication so invalid inputs leave existing files intact.
 
-    Reference labels loaded by PyNEP remain in atoms.info even after a new
-    calculator is attached. After changing the geometry, attach a calculator
-    for the new structure or replace the reference labels and remove
-    atoms.info["_pynep_reference_geometry"]. This bookkeeping key is not written.
+    For unchanged frames from load_nep, export the original reference labels
+    without filling missing properties from a new calculator. Otherwise an
+    attached calculator supplies the entire frame. Without a calculator,
+    stored labels are used. After changing the geometry, attach a current
+    calculator or replace the stored labels and remove the bookkeeping key
+    atoms.info["_pynep_reference_geometry"]. This key is not written.
     """
     if ftype not in ("exyz", "nep"):
         raise ValueError("ftype must be 'exyz' or 'nep'")
