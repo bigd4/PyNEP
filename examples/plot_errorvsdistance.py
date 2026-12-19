@@ -21,8 +21,8 @@ import matplotlib.pyplot as plt
 
 
 calc = NEP('C_2022_NEP3.txt')
-train_data = load_nep('train.in')
-test_data = load_nep('test.in')
+train_data = load_nep('train.in', ftype='nep')
+test_data = load_nep('test.in', ftype='nep')
 train_lat = np.concatenate([calc.get_property('latent', atoms) for atoms in train_data])
 #%%
 # We use 10% testset to calculate the force error and the min distance to train data of each atoms
@@ -31,7 +31,7 @@ def split_dataset(dataset, ratio=0.1):
     indices = np.arange(len(dataset))
     np.random.shuffle(indices)
     num = int(len(dataset) * ratio)
-    return dataset[:num], dataset[num:]
+    return [dataset[i] for i in indices[:num]], [dataset[i] for i in indices[num:]]
 d1, d2 = split_dataset(test_data)
 
 d, e = [], []

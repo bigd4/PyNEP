@@ -1,6 +1,6 @@
 import abc
 import numpy as np
-from ase.data import covalent_radii, atomic_numbers
+from ase.data import covalent_radii
 from ase.geometry import get_distances
 
 
@@ -34,16 +34,14 @@ class Mutation(abc.ABC):
         Returns:
             2d list: min distances matrix
         """
+        return self._tolerance_columns(atoms, np.arange(len(atoms)))
+
+    def _tolerance_columns(self, atoms, indices):
         if self.min_dis_mat is None:
-            unique_symbol = set(atoms.get_chemical_symbols())
-            radius = {symbol: self.d_ratio * covalent_radii[atomic_numbers[symbol]] for symbol in unique_symbol}
-            min_dis_mat = {(symbol1, symbol2): radius[symbol1] + radius[symbol2] for symbol1 in unique_symbol
-                                                                                 for symbol2 in unique_symbol}
-        else:
-            min_dis_mat = self.min_dis_mat
-        tolerance_distances = [[min_dis_mat[(symbol1, symbol2)] for symbol1 in atoms.get_chemical_symbols()] 
-                                                                for symbol2 in atoms.get_chemical_symbols()]
-        return np.array(tolerance_distances)
+            radii = self.d_ratio * covalent_radii[atoms.numbers]
+            return radii[:, None] + radii[indices]
+        symbols = atoms.get_chemical_symbols()
+        return np.array([[self.min_dis_mat[(symbols[j], symbol)] for j in indices] for symbol in symbols])
 
     def generate(self, atoms, number=10):
         """generate atoms
@@ -83,11 +81,21 @@ class Mutation(abc.ABC):
         Returns:
             bool: If the atoms meet the requirements
         """
+        return Mutation._check_distance_columns(atoms, indices, tolerance_distances[:, indices])
+
+    @staticmethod
+    def _check_distance_columns(atoms, indices, tolerances):
         distances = get_distances(atoms.positions, atoms.positions[indices], atoms.cell, atoms.pbc)[1]
-        for i, j in enumerate(indices):
-            distances[j, i] = 100
-        if np.any(distances < tolerance_distances[:, indices]):
-            return False
+        distances[indices, np.arange(len(indices))] = np.inf
+        return bool(np.all(distances >= tolerances))
+
+    def _check_current_species(self, atoms, indices):
+        # Only build the columns needed for this trial. For a final whole-frame
+        # check, bound the number of periodic distance vectors held at once.
+        for start in range(0, len(indices), 32):
+            part = indices[start:start + 32]
+            if not self._check_distance_columns(atoms, part, self._tolerance_columns(atoms, part)):
+                return False
         return True
 
 
@@ -220,8 +228,7 @@ class Swap(Mutation):
     def mutate(self, atoms):
         a = atoms.copy()
         num_swaps = np.random.randint(1, max(int(self.swap_probability * len(atoms)), 2))
-        unique_symbols = list(set(atoms.get_chemical_symbols()))
-        tolerance_distances = self.get_tolerance_distances(a)
+        unique_symbols = list(dict.fromkeys(atoms.get_chemical_symbols()))
         if len(unique_symbols) < 2:
             return None
         success_change = 0
@@ -233,12 +240,12 @@ class Swap(Mutation):
                 i = np.random.choice(s1_list)
                 j = np.random.choice(s2_list)
                 a[i].symbol, a[j].symbol = a[j].symbol, a[i].symbol
-                if self.check_distance(a, [i, j], tolerance_distances):
+                if self._check_current_species(a, [i, j]):
                     success_change += 1
                     break 
                 else:
                     a[i].symbol, a[j].symbol = a[j].symbol, a[i].symbol
-        if success_change < 0.6 * num_swaps:
+        if success_change < 0.6 * num_swaps or not self._check_current_species(a, np.arange(len(a))):
             return None
         return a
 
@@ -258,20 +265,17 @@ class ChangeAtomType(Mutation):
 
     def mutate(self, atoms):
         a = atoms.copy()
-        unique_symbols = list(set(atoms.get_chemical_symbols()))
-        tolerance_distances = self.get_tolerance_distances(a)
+        unique_symbols = list(dict.fromkeys(atoms.get_chemical_symbols()))
         if len(unique_symbols) < 2:
             return None
-        success_change = 0
-        for _ in range(self.attempt_number):
-            for i in range(len(a)):
-                if np.random.rand() < self.change_probability:
-                    s1 = a[i].symbol
-                    s2 = np.random.choice([s for s in unique_symbols if s != s1])
-                    a[i].symbol = s2
-                if self.check_distance(a, [i], tolerance_distances):
-                    success_change += 1
-                    break 
-                else:
-                    a[i].symbol = s1
-        return a
+        for i in range(len(a)):
+            if np.random.rand() >= self.change_probability:
+                continue
+            original = a[i].symbol
+            alternatives = [s for s in unique_symbols if s != original]
+            for symbol in np.random.permutation(alternatives)[:self.attempt_number]:
+                a[i].symbol = symbol
+                if self._check_current_species(a, [i]):
+                    break
+                a[i].symbol = original
+        return a if self._check_current_species(a, np.arange(len(a))) else None
