@@ -151,6 +151,35 @@ class NEPIOTests(unittest.TestCase):
         self.assertNotIn("stress", saved.calc.results)
         self.assertIn("virial", atoms.info)
 
+    def test_mixed_case_gpumd_labels_follow_frame_source(self):
+        self.path.write_text(
+            '1\nLattice="4 0 0 0 4 0 0 0 4" Energy=1 Virial="-64 0 0 0 -64 0 0 0 -64"\n'
+            'H 1 0 0\n')
+        atoms = read(self.path, format="extxyz")
+        atoms.calc = None
+        dump_nep(self.path, [atoms])
+        saved, = load_nep(self.path)
+        self.assertEqual(saved.get_potential_energy(), 1.)
+        np.testing.assert_allclose(saved.get_stress(), [1., 1., 1., 0., 0., 0.])
+
+        atoms.positions[0, 0] += 1.
+        atoms.calc = SinglePointCalculator(atoms, energy=10., forces=[[20., 0., 0.]])
+        with self.assertWarnsRegex(UserWarning, "untracked stress"):
+            dump_nep(self.path, [atoms])
+        self.assertNotIn("Energy=", self.path.read_text())
+        saved, = load_nep(self.path)
+        self.assertEqual(saved.get_potential_energy(), 10.)
+        self.assertNotIn("stress", saved.calc.results)
+
+    def test_auxiliary_results_do_not_select_reference_labels(self):
+        self.path.write_text("1\nProperties=species:S:1:pos:R:3:charge:R:1\nH 0 0 0 0.1\n")
+        atoms, = load_nep(self.path)
+        atoms.calc = SinglePointCalculator(atoms, energy=10., forces=[[20., 0., 0.]])
+        dump_nep(self.path, [atoms])
+        saved, = load_nep(self.path)
+        self.assertEqual(saved.get_potential_energy(), 10.)
+        np.testing.assert_array_equal(saved.get_forces(), atoms.get_forces())
+
     def test_split_order_and_failed_export_preserve_outputs(self):
         frames = [self.frame(1.), self.frame(2., stress=np.zeros(6)), self.frame(3.)]
         dump_nep(self.path, iter(frames))

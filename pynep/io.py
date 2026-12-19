@@ -19,6 +19,7 @@ from ase.io.extxyz import key_val_str_to_dict, output_column_format
 
 
 _REFERENCE_GEOMETRY = "_pynep_reference_geometry"
+_TRAINING_LABELS = ("energy", "forces", "stress")
 
 
 def _geometry_key(atoms):
@@ -38,6 +39,9 @@ def _numeric(name, value, shape):
 
 def _tensor(name, value):
     array = np.asarray(value, dtype=np.float64)
+    if array.shape == (9,):
+        # ASE leaves mixed-case GPUMD keys as flat arrays.
+        array = array.reshape(3, 3, order="C" if name == "virial" else "F")
     if array.shape == (6,):
         # ASE Voigt order xx yy zz yz xz xy (also works with ASE 3.18).
         array = array[[0, 5, 4, 5, 1, 3, 4, 3, 2]].reshape(3, 3)
@@ -54,8 +58,9 @@ def _volume(atoms):
 def _attach(atoms, labels):
     # Older PyNEP callers read reference labels from info after attaching a model.
     atoms.calc = SinglePointCalculator(atoms, **labels)
-    atoms.info.update({k: v for k, v in labels.items() if k in ("energy", "forces", "stress")})
-    if labels:
+    reference = {k: v for k, v in labels.items() if k in _TRAINING_LABELS}
+    if reference:
+        atoms.info.update(reference)
         atoms.info[_REFERENCE_GEOMETRY] = _geometry_key(atoms)
     return atoms
 
@@ -172,9 +177,10 @@ def _labels(atoms):
     # Choose once per frame. Never fill missing reference labels from a
     # prediction or let an old force array or virial override a calculation.
     use_stored = calc is None or (reference is not None and not stale)
+    info = {k.lower(): v for k, v in atoms.info.items()}
     labels = {}
-    for key in ("energy", "forces", "stress"):
-        stored = atoms.info.get(key)
+    for key in _TRAINING_LABELS:
+        stored = info.get(key)
         if key == "forces" and stored is None:
             stored = atoms.arrays.get("forces", atoms.arrays.get("force"))
         if use_stored:
@@ -185,7 +191,7 @@ def _labels(atoms):
             except PropertyNotImplementedError:
                 # ASE can split a single frame between calculator and metadata.
                 # Without a geometry key we cannot safely date the latter.
-                has_virial = key == "stress" and "virial" in atoms.info
+                has_virial = key == "stress" and "virial" in info
                 if reference is None and (stored is not None or has_virial):
                     warnings.warn(f"Ignoring untracked {key} missing from the calculator. "
                                   "Use load_nep to preserve reference labels.", stacklevel=3)
@@ -195,15 +201,15 @@ def _labels(atoms):
                 labels[key] = _tensor(key, value)
             else:
                 labels[key] = _numeric(key, value, () if key == "energy" else (len(atoms), 3))
-    if use_stored and "virial" in atoms.info:
-        labels["stress"] = -_tensor("virial", atoms.info["virial"]) / _volume(atoms)
+    if use_stored and "virial" in info:
+        labels["stress"] = -_tensor("virial", info["virial"]) / _volume(atoms)
     return labels
 
 
 def _write_xyz(f, atoms, labels):
     # Keep original frame metadata (e.g. GPUMD weights) and user atom arrays.
     info = {k: v for k, v in atoms.info.items()
-            if k not in ("energy", "forces", "stress", "virial", _REFERENCE_GEOMETRY)}
+            if k.lower() not in (*_TRAINING_LABELS, "virial", _REFERENCE_GEOMETRY)}
     info.setdefault("config_type", "FromPyNEP")
     if "energy" in labels:
         info["energy"] = float(labels["energy"])
