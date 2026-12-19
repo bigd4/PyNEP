@@ -5,8 +5,43 @@ from unittest.mock import patch
 import numpy as np
 
 from pynep.backends.cuda.backend import CudaNEP, _pack_cells
+from pynep.backends.cuda.model import _model
 from pynep.calculate import NEP
-from _nep_fixtures import CudaSi, write_model
+from _nep_fixtures import CudaSi, SyntheticSi, write_model
+
+
+class CudaModelTests(SyntheticSi):
+    def _typewise_model(self, factors):
+        path = self.model.with_name("typewise.txt")
+        text = self.model.read_text()
+        path.write_text(text.replace("cutoff 5 5 80 80", f"cutoff 5 5 80 80 {factors}"))
+        return path
+
+    def test_typewise_cutoff_is_valid_but_unsupported(self):
+        for factors in ("1.5 1.0 0", "0 0 0"):
+            with self.subTest(factors=factors):
+                path = self._typewise_model(factors)
+                NEP(path)  # CPU accepts this model.
+                with self.assertRaisesRegex(NotImplementedError, "typewise"):
+                    _model(path)
+
+    def test_enabled_typewise_cutoff_requires_positive_angular_factor(self):
+        for angular in (0, -1):
+            with self.subTest(angular=angular):
+                path = self._typewise_model(f"1.5 {angular} 0")
+                with self.assertRaisesRegex(ValueError, "angular cutoff factor"):
+                    _model(path)
+
+    def test_malformed_cutoffs_and_truncated_models_are_errors(self):
+        path = self.model.with_name("invalid.txt")
+        text = self.model.read_text()
+        for args in ("5 5 80 80 1 1", "5 5 80 80 1 nan 0", "5 5 x 80 1 1 0", "4 5 80 80 1 1 0"):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                path.write_text(text.replace("cutoff 5 5 80 80", f"cutoff {args}"))
+                _model(path)
+        path.write_text(text.replace("cutoff 5 5 80 80", "cutoff 5 5 80 80 1 1 0").rsplit("\n", 2)[0])
+        with self.assertRaises(ValueError):
+            _model(path)
 
 
 class CellPreparationTests(unittest.TestCase):
