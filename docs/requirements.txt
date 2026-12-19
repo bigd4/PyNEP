@@ -2,3 +2,6 @@ recommonmark
 sphinx_markdown_tables
 sphinx-gallery
 scikit-learn
+phonopy
+spglib
+matplotlib
