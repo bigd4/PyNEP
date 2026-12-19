@@ -64,12 +64,12 @@ class CpuNEP:
         return self._descriptor_rows(len(atoms))
 
     def descriptors(self, frames):
-        return self._rows(frames, self._descriptor_rows)
+        return self._rows(frames, projection=False)
 
     def gradients(self, frames):
-        return self._rows(frames, self._projection_rows)
+        return self._rows(frames, projection=True)
 
-    def _rows(self, frames, read_rows):
+    def _rows(self, frames, *, projection):
         frames = tuple(frames)
         if not frames:
             raise ValueError("Expected a nonempty batch")
@@ -77,10 +77,15 @@ class CpuNEP:
         offset = 0
         for atoms in frames:
             self.set_atoms(atoms)
-            block = read_rows(len(atoms))
             if offset == 0:
-                out = np.empty((count, block.shape[1]), dtype=np.float64)
-            out[offset:offset+len(atoms)] = block
+                width = self.calc._geometry_width(projection)
+                out = np.empty((count, width), dtype=np.float64)
+            rows = out[offset:offset + len(atoms)]
+            if projection:
+                # The native kernel writes every column in atom-major order.
+                self.calc._projection_into(rows)
+            else:
+                rows[:] = self._descriptor_rows(len(atoms))
             offset += len(atoms)
         return out
 

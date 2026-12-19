@@ -3300,6 +3300,16 @@ void NEP3::find_B_projection(
   const std::vector<double>& position,
   std::vector<double>& B_projection)
 {
+  find_B_projection_into(type, box, position, B_projection.data(), B_projection.size());
+}
+
+void NEP3::find_B_projection_into(
+  const std::vector<int>& type,
+  const std::vector<double>& box,
+  const std::vector<double>& position,
+  double* B_projection,
+  std::size_t count)
+{
   const int N = type.size();
 
   if (N * 3 != position.size()) {
@@ -3307,7 +3317,7 @@ void NEP3::find_B_projection(
   }
   if (paramb.model_type != 0)
     throw std::invalid_argument("B projection requires a potential model");
-  if (size_t(N) * annmb.num_neurons1 * (annmb.dim + 2) != B_projection.size()) {
+  if (!B_projection || size_t(N) * annmb.num_neurons1 * (annmb.dim + 2) != count) {
     throw std::invalid_argument("Type and B_projection sizes are inconsistent.");
   }
 
@@ -3322,7 +3332,7 @@ void NEP3::find_B_projection(
 #ifdef USE_TABLE_FOR_RADIAL_FUNCTIONS
     gn_radial.data(), gn_angular.data(),
 #endif
-    Fp.data(), sum_fxyz.data(), nullptr, nullptr, nullptr, nullptr, true, B_projection.data());
+    Fp.data(), sum_fxyz.data(), nullptr, nullptr, nullptr, nullptr, true, B_projection);
 }
 
 void NEP3::find_dipole(

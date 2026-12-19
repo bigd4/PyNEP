@@ -34,6 +34,8 @@ public:
   std::vector<double> getDescriptors();
   std::vector<double> getLatent();
   std::vector<double> getB_projection();
+  size_t geometry_width(bool projection) const;
+  void projection_into(py::array_t<double, py::array::c_style> out);
   py::array_t<double> getDescriptors_array() { return geometry_array(false); }
   py::array_t<double> getB_projection_array() { return geometry_array(true); }
   py::array_t<double> getProjectionFromDescriptors_array(
@@ -143,7 +145,7 @@ std::vector<double> NepCalculator::getB_projection()
   return atom.B_projection;
 }
 
-py::array_t<double> NepCalculator::geometry_array(bool projection)
+size_t NepCalculator::geometry_width(bool projection) const
 {
   const size_t n = atom.type.size();
   if (!n || n != static_cast<size_t>(atom.N) || atom.box.size() != 9 ||
@@ -161,6 +163,23 @@ py::array_t<double> NepCalculator::geometry_array(bool projection)
     : static_cast<size_t>(calc.annmb.dim);
   if (!width || n > static_cast<size_t>(std::numeric_limits<int>::max()) / width)
     throw py::value_error("Output exceeds the CPU implementation's index range");
+  return width;
+}
+
+void NepCalculator::projection_into(py::array_t<double, py::array::c_style> out)
+{
+  const auto width = static_cast<py::ssize_t>(geometry_width(true));
+  if (out.ndim() != 2 || out.shape(0) != atom.N || out.shape(1) != width)
+    throw py::value_error("Expected one B projection row per atom with the model's width");
+  if (reinterpret_cast<std::uintptr_t>(out.data()) % alignof(double))
+    throw py::value_error("B projection output must be aligned for double precision");
+  calc.find_B_projection_into(atom.type, atom.box, atom.position, out.mutable_data(), out.size());
+}
+
+py::array_t<double> NepCalculator::geometry_array(bool projection)
+{
+  const size_t width = geometry_width(projection);
+  const size_t n = atom.type.size();
 
   // NEP3 writes to a vector. Transfer its ownership so the array needs no
   // copy and stays valid across setAtoms, later calls, and calculator deletion.
@@ -250,6 +269,8 @@ PYBIND11_MODULE(nep, m)
     .def("getLatent", &NepCalculator::getLatent)
     .def("getB_projection_array", &NepCalculator::getB_projection_array,
          "Return flat parameter gradients (atom-major). Use one calculator per worker.")
+    .def("_geometry_width", &NepCalculator::geometry_width)
+    .def("_projection_into", &NepCalculator::projection_into, py::arg("out").noconvert())
     .def("getProjectionFromDescriptors_array", &NepCalculator::getProjectionFromDescriptors_array,
          py::arg("q").noconvert(), "Compute shared-ANN parameter gradients from scaled C-contiguous FP64 descriptors.")
     .def("getB_projection", &NepCalculator::getB_projection);
