@@ -6,22 +6,22 @@ This example shows how to shuffle structures randomly
 
 provided by Kick-H
 """
+import random
 from pathlib import Path
 
-from pynep.io import load_nep,dump_nep
-import random
+from ase.io import read, write
 
 train_ratio = 0.8
 rand = True
 
 DATA_DIR = Path(__file__).resolve().parent / "data" if "__file__" in globals() else Path("data")
-train_data = load_nep(DATA_DIR / 'train.in', ftype='nep')
+frames = read(str(DATA_DIR / 'train.xyz'), ':')
+if rand:
+    random.shuffle(frames)
 
-nframes = [i for i in range(len(train_data))]
-if rand: random.shuffle(nframes)
-
-train_frame = nframes[:int(len(train_data)*train_ratio)]
-dump_nep('train.xyz', [train_data[i] for i in train_frame], ftype="exyz")
-
-test_frame = nframes[int(len(train_data)*train_ratio):]
-dump_nep('test.xyz', [train_data[i] for i in test_frame], ftype="exyz")
+# Keep the bundled datasets intact when running from the data directory.
+output = Path('shuffled') if Path.cwd().resolve() == DATA_DIR.resolve() else Path('.')
+output.mkdir(exist_ok=True)
+split = int(len(frames) * train_ratio)
+write(str(output / 'train.xyz'), frames[:split])
+write(str(output / 'test.xyz'), frames[split:])
