@@ -1,7 +1,7 @@
 include native/CMakeLists.txt native/build.sh
 recursive-include native/cpu *.cpp *.h
 recursive-include native/bindings *.cpp
-include tools/sync_gpumd.py
+include tools/sync_gpumd.py tools/convert_legacy_nep.py
 include benchmarks/si_fp64.py
 include tests/*.py examples/data/C_2022_NEP3.txt
 include native/cuda/*.cu native/cuda/upstream/.gitattributes native/cuda/upstream/gpumd.lock.json

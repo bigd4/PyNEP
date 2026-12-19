@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,11 @@ from pynep.io import dump_nep, load_nep
 
 class NEPIOTests(unittest.TestCase):
     def setUp(self):
+        # The public warnings are checked separately in test_ase_io.
+        capture = warnings.catch_warnings()
+        capture.__enter__()
+        self.addCleanup(capture.__exit__, None, None, None)
+        warnings.filterwarnings("ignore", r"pynep\.io\.", DeprecationWarning)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "frames.xyz"
@@ -204,7 +210,7 @@ class NEPIOTests(unittest.TestCase):
                 raise PermissionError("second target busy")
             replace(source, target)
 
-        with patch("pynep.io.os.replace", side_effect=fail_second), self.assertRaises(PermissionError):
+        with patch("pynep._legacy_io.os.replace", side_effect=fail_second), self.assertRaises(PermissionError):
             dump_nep(self.path, [], dvi_virial=True)
         self.assertEqual(before, [p.read_bytes() for p in (self.path, has, missing)])
 

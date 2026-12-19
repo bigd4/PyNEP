@@ -15,6 +15,30 @@ pynep.calculate module
 pynep.io module
 ---------------
 
+Use ASE for Extended XYZ files. For GPUMD files with a ``force`` column
+or ``virial`` header, normalize each frame before changing its geometry
+or attaching a calculator. Standard ASE frames can be used directly.
+
+.. code-block:: python
+
+   from ase.io import read, write
+   from pynep.io import gpumd_header, normalize_gpumd
+
+   frames = read("train.xyz", index=":", format="extxyz",
+                 properties_parser=gpumd_header)
+   for atoms in frames:
+       normalize_gpumd(atoms)
+   write("normalized.xyz", frames, format="extxyz")
+
+Keep reference labels on the single-point calculator. For example,
+compare ``atoms.get_forces()`` with ``calc.get_forces(atoms)``.
+Use ``parallel=False`` for independent files on separate MPI ranks.
+
+The legacy functions emit a ``DeprecationWarning`` for one release before
+removal. Migrate reading and writing together to avoid duplicate labels.
+Convert old training data from a checkout with
+``python tools/convert_legacy_nep.py train.in train.xyz``.
+
 .. automodule:: pynep.io
    :members:
    :undoc-members:

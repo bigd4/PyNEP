@@ -6,8 +6,8 @@
 Welcome to PyNEP's documentation!
 =================================
 PyNEP is a python interface of the machine learning potential NEP used in GPUMD_.
-Now it provide ase calculator of NEP, load and dump for GPUMD dataset, 
-phonopy calculation of NEP (need phonopy and spglib) and structures select.
+It provides an ASE calculator, GPUMD label conversion for Extended XYZ,
+phonon calculations with Phonopy and spglib, and structure selection.
 
 .. _GPUMD: https://github.com/brucefan1983/GPUMD
 

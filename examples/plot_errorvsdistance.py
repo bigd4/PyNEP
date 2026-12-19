@@ -11,10 +11,9 @@ a simple conditional Gaussian distribution of the error similar to
 Here we took carbon for example:
 """
 
-from cProfile import label
 from pathlib import Path
 
-from pynep.io import load_nep
+from ase.io import read
 from pynep.calculate import NEP
 import numpy as np
 from scipy.spatial.distance import cdist
@@ -24,8 +23,8 @@ import matplotlib.pyplot as plt
 
 DATA_DIR = Path(__file__).resolve().parent / "data" if "__file__" in globals() else Path("data")
 calc = NEP(DATA_DIR / 'C_2022_NEP3.txt')
-train_data = load_nep(DATA_DIR / 'train.in', ftype='nep')
-test_data = load_nep(DATA_DIR / 'test.in', ftype='nep')
+train_data = read(str(DATA_DIR / 'train.xyz'), ':')
+test_data = read(str(DATA_DIR / 'test.xyz'), ':')
 train_lat = np.concatenate([calc.get_property('latent', atoms) for atoms in train_data])
 #%%
 # We use 10% testset to calculate the force error and the min distance to train data of each atoms
@@ -40,7 +39,7 @@ d1, d2 = split_dataset(test_data)
 d, e = [], []
 for atoms in d1:
     nep_forces = calc.get_forces(atoms)
-    dft_forces = atoms.info['forces']
+    dft_forces = atoms.get_forces()
     error = np.sqrt(np.sum((nep_forces - dft_forces) ** 2, axis=1)).tolist()
     lat = calc.get_property('latent', atoms)
     mind = np.min(cdist(lat, train_lat), axis=1).tolist()
@@ -72,7 +71,7 @@ res = minimize(loss, x0, constraints=cons, method='SLSQP')
 d_, e_ = [], []
 for atoms in d2[::10]:
     nep_forces = calc.get_forces(atoms)
-    dft_forces = atoms.info['forces']
+    dft_forces = atoms.get_forces()
     error = np.sqrt(np.sum((nep_forces - dft_forces) ** 2, axis=1)).tolist()
 
     lat = calc.get_property('latent', atoms)

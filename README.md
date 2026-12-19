@@ -6,7 +6,7 @@
 
 - ase calculator of NEP
 - descriptor and latent descriptor calculation of atoms
-- load and dump for GPUMD dataset
+- GPUMD training data in ASE Extended XYZ format
 - phonopy calculation of NEP (need phonopy and spglib)
 - structures select
     + Farthest Point Sampling
@@ -165,49 +165,87 @@ can refresh the snapshot with `python tools/sync_gpumd.py --update REF` or add a
 source entry with `--add src/path/file.cuh`. Review the promoted functions and
 run the numerical tests before publishing an update.
 
-## File format conversion
+## GPUMD training data
+
+Use ASE to read and write [Extended XYZ](https://gpumd.org/nep/input_files/train_test_xyz.html).
+The example datasets in `examples/data` use standard ASE column names.
 
 ```python
+from ase.io import read, write
 
-#For an example of a randomly split training datasets: examples/shuf_xyz.py
-
-# NEP to exyz
-train_data = load_nep("train.in", ftype="nep")
-dump_nep("train.xyz", train_data, ftype="exyz")
-
-# exyz to NEP
-train_data = load_nep("train.xyz", ftype="exyz")
-dump_nep("train.in", train_data, ftype="nep")
-
+frames = read("train.xyz", index=":", format="extxyz")
+energy = frames[0].get_potential_energy()
+forces = frames[0].get_forces()
+write("subset.xyz", frames[:10], format="extxyz")
 ```
+
+For GPUMD files with a singular `force` column or a `virial` header, normalize
+each frame immediately after reading it. The optional `gpumd_header` parser
+also handles different capitalizations of `Lattice`, `Properties` and `pbc`.
+
+```python
+from ase.io import read, write
+from pynep.io import gpumd_header, normalize_gpumd
+
+frames = read("train.xyz", index=":", format="extxyz", properties_parser=gpumd_header)
+for atoms in frames:
+    normalize_gpumd(atoms)
+write("normalized.xyz", frames, format="extxyz")
+```
+
+The helper converts `force` to `forces` and sets `stress = -virial / volume`.
+It requires a symmetric virial and a nonzero volume for this conversion.
+Virial takes precedence when both tensors are present. Reference results
+live in the ASE single-point calculator. To compare with a model, call
+`calc.get_forces(atoms)` without replacing `atoms.calc`. For independent files
+on different MPI ranks, pass `parallel=False` to ASE. See
+[`examples/shuf_xyz.py`](examples/shuf_xyz.py) for a random split.
+
+Only export labels for the geometry they describe. ASE's writer can reuse
+cached results after coordinates change and normally rounds real atom columns
+to eight decimal places. For string metadata, use a recent ASE release
+(tested with 3.29). ASE 3.18 can insert spaces between characters on write.
+
+### Migrating old training files
+
+Convert a legacy training set once from a checkout. The standalone script
+needs NumPy and requires a new output path.
+
+```sh
+python tools/convert_legacy_nep.py train.in train.xyz
+```
+
+`pynep.io.load_nep`, `dump_nep` and `Proc_block` retain their previous behavior
+for one transition release and emit `DeprecationWarning`. They will be removed
+in the following release. Migrate the reader and writer together. Legacy
+`load_nep` duplicates labels in `atoms.info`, which can cause ASE's XYZ writer
+to fail after opening the output file. For a split by stress availability,
+partition normalized frames by the presence of `"stress"` in `atoms.calc.results`
+and write the two groups separately.
 
 ## Usage
 
 ```python
 from ase.build import bulk
-atoms = bulk('C', 'diamond', cubic=True)
+from ase.io import read, write
 
 # calculate energy and forces
 from pynep.calculate import NEP
 calc = NEP('nep.txt')
 atoms = bulk('C', 'diamond', cubic=True)
-atoms.set_calculator(calc)
+atoms.calc = calc
 energy = atoms.get_potential_energy()
 forces = atoms.get_forces()
 stress = atoms.get_stress()  # stress in ase is different from virial in GPUMD
+write("C.xyz", atoms, format="extxyz")
 
 # calculate descriptors and latent descriptors
 des = calc.get_property('descriptor', atoms)
 lat = calc.get_property('latent', atoms)
 
-# load and dump GPUMD data
-from pynep.io import load_nep, dump_nep
-dump_nep('C.in', [atoms])
-atoms = load_nep('C.in')[0]
-
-# calculate band strucuture, dos and thermal properties (need spglib and phonopy)
+# calculate band structure, DOS and thermal properties (need spglib and phonopy)
 from pynep.phono import PhonoCalc
 phono_calc = PhonoCalc(calc)
-phono_calc.calculate(atoms)
+phono_calc.calculate(read("C.xyz"))
 ```
 

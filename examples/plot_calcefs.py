@@ -108,10 +108,10 @@ calc = NEP(DATA_DIR / "C_2022_NEP3.txt")
 print(calc)
 e1, e2, f1, f2 = [], [], [], []
 for i in a:
-    i.set_calculator(calc)
-    e1.append(i.get_potential_energy() / len(i))
-    e2.append(i.info['energy'] / len(i))
-    f1.append(i.get_forces().reshape(-1))
+    e1.append(calc.get_potential_energy(i) / len(i))
+    e2.append(i.get_potential_energy() / len(i))
+    f1.append(calc.get_forces(i).reshape(-1))
+    # The bundled data.traj stores reference forces in the frame metadata.
     f2.append(i.info['forces'].reshape(-1))
 e1 = np.array(e1)
 e2 = np.array(e2)
