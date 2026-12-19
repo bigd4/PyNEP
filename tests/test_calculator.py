@@ -117,3 +117,43 @@ class CalculatorTests(unittest.TestCase):
         model = Path(__file__).resolve().parents[1] / "examples" / "C_2022_NEP3.txt"
         atoms = bulk("C", "diamond", a=3.57)
         self.assertTrue(np.isfinite(NEP(model).get_potential_energy(atoms)))
+
+    def test_property_only_and_cached_geometry(self):
+        calc = self.model()
+        atoms = self.atoms
+        calc.calculate(atoms, ["B_projection"])
+        self.assertEqual(set(calc.results), {"B_projection"})
+        b = calc.results["B_projection"].copy()
+        f = calc.get_forces(atoms)
+        q = calc.get_descriptor(atoms)
+        np.testing.assert_allclose(calc.project_descriptors(np.ascontiguousarray(q)), b, atol=1e-14)
+        # A descriptor derivative must not overwrite the underlying force cache.
+        calc.calc.calculate()
+        calc.calc.getDescriptorsGrad(np.zeros(q.size))
+        np.testing.assert_array_equal(np.array(calc.calc.getForces()).reshape(3, -1).T, f)
+        for factor in (0.78, 1.12, 1.0):
+            changed = atoms.copy()
+            changed.set_cell(atoms.cell * factor, scale_atoms=True)
+            np.testing.assert_array_equal(calc.get_forces(changed), self.model().get_forces(changed))
+        np.testing.assert_array_equal(calc.get_B_projection_batch([atoms]), b)
+
+    def test_adaptive_neighbor_storage(self):
+        calc = self.model()
+        # More than 1000 periodic neighbors for each site. The 2x supercell
+        # should yield the same descriptors as the translated primitive cell.
+        dense = Atoms("Si", positions=[[0., 0., 0.]], cell=[0.75] * 3, pbc=True)
+        q = calc.get_descriptor(dense)
+        np.testing.assert_allclose(calc.get_descriptor(dense.repeat((2, 1, 1))),
+                                   np.vstack([q, q]), rtol=1e-10, atol=1e-10)
+        # Exercise the cell-list path with >64 near neighbors and a different N.
+        cluster = self.atoms.repeat((3, 3, 2))
+        cluster.positions *= 0.2
+        cluster.set_cell([20, 20, 20])
+        q_large = calc.get_descriptor(cluster)
+        cluster.set_cell([11, 11, 11])
+        np.testing.assert_allclose(calc.get_descriptor(cluster), q_large, atol=1e-9)
+        bad = self.atoms.copy()
+        bad.positions[1] = bad.positions[0]
+        with self.assertRaises(ValueError):
+            calc.get_descriptor(bad)
+        self.assertTrue(np.isfinite(calc.get_descriptor(dense)).all())

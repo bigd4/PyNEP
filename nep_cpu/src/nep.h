@@ -14,6 +14,7 @@
 */
 
 #pragma once
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -206,6 +207,10 @@ public:
   std::vector<std::string> element_list;
   void update_potential(double* parameters, ANN& ann);
   void allocate_memory(const int N);
+  std::size_t prepare_neighbors(double radial, double angular, int n,
+                           const std::vector<double>& box, const std::vector<double>& position);
+  std::vector<double> neighbor_box, neighbor_position;
+  double neighbor_radial = 0.0, neighbor_angular = 0.0;
 
 #ifdef USE_TABLE_FOR_RADIAL_FUNCTIONS
   std::vector<double> gn_radial;   // tabulated gn_radial functions

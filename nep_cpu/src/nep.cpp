@@ -27,6 +27,7 @@ heat transport, Phys. Rev. B. 104, 104309 (2021).
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #ifdef _MSC_VER
@@ -45,7 +46,6 @@ heat transport, Phys. Rev. B. 104, 104309 (2021).
 namespace
 {
 const int MAX_NEURON = 120; // maximum number of neurons in the hidden layer
-const int MN = 1000;        // maximum number of neighbors for one atom
 const int NUM_OF_ABC = 80;  // 3 + 5 + 7 + 9 + 11 + 13 + 15 + 17 for L_max = 8
 const int MAX_NUM_N = 17;   // basis_size_radial+1 = 16+1
 const int MAX_DIM = 103;
@@ -2164,6 +2164,10 @@ bool get_expanded_box(const double rc, const double* box, int* num_cells, double
   double thickness_x = volume / get_area(0, box);
   double thickness_y = volume / get_area(1, box);
   double thickness_z = volume / get_area(2, box);
+  const double tiles = ceil(2.0 * rc / thickness_x) * ceil(2.0 * rc / thickness_y) *
+                       ceil(2.0 * rc / thickness_z);
+  if (!(tiles >= 1.0 && tiles <= std::numeric_limits<int>::max()))
+    throw std::invalid_argument("Singular cell or too many periodic images");
   num_cells[0] = int(ceil(2.0 * rc / thickness_x));
   num_cells[1] = int(ceil(2.0 * rc / thickness_y));
   num_cells[2] = int(ceil(2.0 * rc / thickness_z));
@@ -2276,7 +2280,8 @@ void find_neighbor_list_large_box(
   std::vector<int>& g_NL_angular,
   std::vector<double>& r12)
 {
-  const int size_x12 = N * MN;
+  const size_t size_x12 = g_NL_radial.size();
+  const size_t capacity = size_x12 / N;
   std::vector<double> position_copy(position);
   double* g_x = position_copy.data();
   double* g_y = position_copy.data() + N;
@@ -2299,7 +2304,11 @@ void find_neighbor_list_large_box(
 
   int numCells[4];
 
+  double bins = 1;
   for (int d = 0; d < 3; ++d) {
+    bins *= floor(thickness[d] * cutoffInverse);
+    if (bins > std::numeric_limits<int>::max() / 2)
+      throw std::length_error("Too many neighbor search bins");
     numCells[d] = floor(thickness[d] * cutoffInverse);
   }
 
@@ -2333,6 +2342,7 @@ void find_neighbor_list_large_box(
   for (int n1 = 0; n1 < N; ++n1) {
     int count_radial = 0;
     int count_angular = 0;
+    bool overlap = false;
     const double r1[3] = {g_x[n1], g_y[n1], g_z[n1]};
     findCell(ebox, thickness, r1, cutoffInverse, numCells, cell);
     for (int k = -2; k <= 2; ++k) {
@@ -2360,18 +2370,23 @@ void find_neighbor_list_large_box(
               double z12 = g_z[n2] - r1[2];
               apply_mic_small_box(ebox, x12, y12, z12);
               const double distance_square = x12 * x12 + y12 * y12 + z12 * z12;
+              if (distance_square == 0.0) overlap = true;
               if (distance_square < rc_radial * rc_radial) {
-                g_NL_radial[count_radial * N + n1] = n2;
-                g_x12_radial[count_radial * N + n1] = x12;
-                g_y12_radial[count_radial * N + n1] = y12;
-                g_z12_radial[count_radial * N + n1] = z12;
+                if (size_t(count_radial) < capacity) {
+                  g_NL_radial[count_radial * N + n1] = n2;
+                  g_x12_radial[count_radial * N + n1] = x12;
+                  g_y12_radial[count_radial * N + n1] = y12;
+                  g_z12_radial[count_radial * N + n1] = z12;
+                }
                 count_radial++;
               }
               if (distance_square < rc_angular * rc_angular) {
-                g_NL_angular[count_angular * N + n1] = n2;
-                g_x12_angular[count_angular * N + n1] = x12;
-                g_y12_angular[count_angular * N + n1] = y12;
-                g_z12_angular[count_angular * N + n1] = z12;
+                if (size_t(count_angular) < capacity) {
+                  g_NL_angular[count_angular * N + n1] = n2;
+                  g_x12_angular[count_angular * N + n1] = x12;
+                  g_y12_angular[count_angular * N + n1] = y12;
+                  g_z12_angular[count_angular * N + n1] = z12;
+                }
                 count_angular++;
               }
             }
@@ -2379,7 +2394,7 @@ void find_neighbor_list_large_box(
         }
       }
     }
-    g_NN_radial[n1] = count_radial;
+    g_NN_radial[n1] = overlap ? -1 : count_radial;
     g_NN_angular[n1] = count_angular;
   }
 }
@@ -2400,6 +2415,8 @@ void find_neighbor_list_small_box(
 {
   bool is_small_box = get_expanded_box(rc_radial, box.data(), num_cells, ebox);
 
+  if (double(N) * num_cells[0] * num_cells[1] * num_cells[2] > std::numeric_limits<int>::max())
+    throw std::length_error("Too many periodic neighbor candidates");
   if (!is_small_box) {
     find_neighbor_list_large_box(
       rc_radial, rc_angular, N, box, position, num_cells, ebox, g_NN_radial, g_NL_radial,
@@ -2407,7 +2424,8 @@ void find_neighbor_list_small_box(
     return;
   }
 
-  const int size_x12 = N * MN;
+  const size_t size_x12 = g_NL_radial.size();
+  const size_t capacity = size_x12 / N;
   const double* g_x = position.data();
   const double* g_y = position.data() + N;
   const double* g_z = position.data() + N * 2;
@@ -2427,6 +2445,7 @@ void find_neighbor_list_small_box(
     double z1 = g_z[n1];
     int count_radial = 0;
     int count_angular = 0;
+    bool overlap = false;
     for (int n2 = 0; n2 < N; ++n2) {
       for (int ia = 0; ia < num_cells[0]; ++ia) {
         for (int ib = 0; ib < num_cells[1]; ++ib) {
@@ -2447,25 +2466,30 @@ void find_neighbor_list_small_box(
             apply_mic_small_box(ebox, x12, y12, z12);
 
             double distance_square = x12 * x12 + y12 * y12 + z12 * z12;
+            if (distance_square == 0.0) overlap = true;
             if (distance_square < rc_radial * rc_radial) {
-              g_NL_radial[count_radial * N + n1] = n2;
-              g_x12_radial[count_radial * N + n1] = x12;
-              g_y12_radial[count_radial * N + n1] = y12;
-              g_z12_radial[count_radial * N + n1] = z12;
+              if (size_t(count_radial) < capacity) {
+                g_NL_radial[count_radial * N + n1] = n2;
+                g_x12_radial[count_radial * N + n1] = x12;
+                g_y12_radial[count_radial * N + n1] = y12;
+                g_z12_radial[count_radial * N + n1] = z12;
+              }
               count_radial++;
             }
             if (distance_square < rc_angular * rc_angular) {
-              g_NL_angular[count_angular * N + n1] = n2;
-              g_x12_angular[count_angular * N + n1] = x12;
-              g_y12_angular[count_angular * N + n1] = y12;
-              g_z12_angular[count_angular * N + n1] = z12;
+              if (size_t(count_angular) < capacity) {
+                g_NL_angular[count_angular * N + n1] = n2;
+                g_x12_angular[count_angular * N + n1] = x12;
+                g_y12_angular[count_angular * N + n1] = y12;
+                g_z12_angular[count_angular * N + n1] = z12;
+              }
               count_angular++;
             }
           }
         }
       }
     }
-    g_NN_radial[n1] = count_radial;
+    g_NN_radial[n1] = overlap ? -1 : count_radial;
     g_NN_angular[n1] = count_angular;
   }
 }
@@ -2929,12 +2953,12 @@ void NEP3::construct_table(double* parameters)
 
 void NEP3::allocate_memory(const int N)
 {
-  if (num_atoms < N) {
+  if (N <= 0 || size_t(N) * (paramb.n_max_angular + 1) * NUM_OF_ABC >
+        std::numeric_limits<int>::max())
+    throw std::length_error("Atom count outside the supported range");
+  if (NN_radial.size() < size_t(N)) {
     NN_radial.resize(N);
-    NL_radial.resize(N * MN);
     NN_angular.resize(N);
-    NL_angular.resize(N * MN);
-    r12.resize(N * MN * 6);
     Fp.resize(N * annmb.dim);
     sum_fxyz.resize(N * (paramb.n_max_angular + 1) * NUM_OF_ABC);
     dftd3.cn.resize(N);
@@ -2942,6 +2966,48 @@ void NEP3::allocate_memory(const int N)
     dftd3.dc8_sum.resize(N);
     num_atoms = N;
   }
+}
+
+// Neighbor indices depend on geometry and cutoffs only. Keep the descriptor-major
+// layout consumed by the force kernels, and reuse the workspace across frames.
+size_t NEP3::prepare_neighbors(
+  double radial, double angular, int n, const std::vector<double>& box,
+  const std::vector<double>& position)
+{
+  if (n <= 0 || box.size() != 9 || position.size() != 3 * size_t(n))
+    throw std::invalid_argument("Invalid geometry for neighbor search");
+  if (radial == neighbor_radial && angular == neighbor_angular &&
+      neighbor_box == box && neighbor_position == position)
+    return NL_radial.size();
+
+  neighbor_box.clear(); // Do not reuse a partially rebuilt list after an exception.
+  size_t slots = std::max(NL_radial.size(), size_t(n) * 64);
+  for (;;) {
+    if (slots > std::numeric_limits<int>::max())
+      throw std::length_error("Neighbor indices exceed the supported range");
+    NL_radial.resize(slots);
+    NL_angular.resize(slots);
+    r12.resize(6 * slots);
+    // Count all neighbors, but only store entries within the current capacity.
+    // Repeat the search only when a larger workspace is actually needed.
+    find_neighbor_list_small_box(
+      radial, angular, n, box, position, num_cells, ebox, NN_radial, NL_radial,
+      NN_angular, NL_angular, r12);
+    int required = 0;
+    for (int i = 0; i < n; ++i) {
+      if (NN_radial[i] < 0)
+        throw std::invalid_argument("Coincident atoms within a periodic cell");
+      required = std::max(required, std::max(NN_radial[i], NN_angular[i]));
+    }
+    if (size_t(required) * n <= slots)
+      break;
+    slots = size_t(required) * n;
+  }
+  neighbor_position = position;
+  neighbor_box = box;
+  neighbor_radial = radial;
+  neighbor_angular = angular;
+  return slots;
 }
 
 void NEP3::compute(
@@ -2957,7 +3023,6 @@ void NEP3::compute(
   }
 
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   if (N * 3 != position.size()) {
     throw std::invalid_argument("Type and position sizes are inconsistent.");
@@ -2984,9 +3049,7 @@ void NEP3::compute(
     virial[n] = 0.0;
   }
 
-  find_neighbor_list_small_box(
-    paramb.rc_radial, paramb.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
     true, false, false, false, paramb, annmb, N, NN_radial.data(), NL_radial.data(),
@@ -3036,7 +3099,6 @@ void NEP3::compute_grad(
   }
 
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   allocate_memory(N);
   if (df_dq.size() != size_t(N) * annmb.dim)
@@ -3056,9 +3118,7 @@ void NEP3::compute_grad(
     virial[n] = 0.0;
   }
 
-  find_neighbor_list_small_box(
-    paramb.rc_radial, paramb.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
     false, false, false, false, paramb, annmb, N, NN_radial.data(), NL_radial.data(),
@@ -3101,12 +3161,9 @@ void NEP3::compute_with_dftd3(
 {
   compute(type, box, position, potential, force, virial);
   const int N = type.size();
-  const int size_x12 = N * MN;
   set_dftd3_para_all(xc, rc_potential, rc_coordination_number);
 
-  find_neighbor_list_small_box(
-    dftd3.rc_radial, dftd3.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(dftd3.rc_radial, dftd3.rc_angular, N, box, position);
   find_dftd3_coordination_number(
     dftd3, N, NN_angular.data(), NL_angular.data(), type.data(), r12.data() + size_x12 * 3,
     r12.data() + size_x12 * 4, r12.data() + size_x12 * 5);
@@ -3135,7 +3192,6 @@ void NEP3::compute_dftd3(
   }
 
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   if (N * 3 != position.size()) {
     throw std::invalid_argument("Type and position sizes are inconsistent.");
@@ -3164,9 +3220,7 @@ void NEP3::compute_dftd3(
 
   set_dftd3_para_all(xc, rc_potential, rc_coordination_number);
 
-  find_neighbor_list_small_box(
-    dftd3.rc_radial, dftd3.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(dftd3.rc_radial, dftd3.rc_angular, N, box, position);
   find_dftd3_coordination_number(
     dftd3, N, NN_angular.data(), NL_angular.data(), type.data(), r12.data() + size_x12 * 3,
     r12.data() + size_x12 * 4, r12.data() + size_x12 * 5);
@@ -3186,7 +3240,6 @@ void NEP3::find_descriptor(
   std::vector<double>& descriptor)
 {
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   if (N * 3 != position.size()) {
     throw std::invalid_argument("Type and position sizes are inconsistent.");
@@ -3197,9 +3250,7 @@ void NEP3::find_descriptor(
 
   allocate_memory(N);
 
-  find_neighbor_list_small_box(
-    paramb.rc_radial, paramb.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
     false, true, false, false, paramb, annmb, N, NN_radial.data(), NL_radial.data(),
@@ -3220,7 +3271,6 @@ void NEP3::find_latent_space(
   std::vector<double>& latent_space)
 {
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   if (N * 3 != position.size()) {
     throw std::invalid_argument("Type and position sizes are inconsistent.");
@@ -3231,9 +3281,7 @@ void NEP3::find_latent_space(
 
   allocate_memory(N);
 
-  find_neighbor_list_small_box(
-    paramb.rc_radial, paramb.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
     false, false, true, false, paramb, annmb, N, NN_radial.data(), NL_radial.data(),
@@ -3253,7 +3301,6 @@ void NEP3::find_B_projection(
   std::vector<double>& B_projection)
 {
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   if (N * 3 != position.size()) {
     throw std::invalid_argument("Type and position sizes are inconsistent.");
@@ -3265,9 +3312,7 @@ void NEP3::find_B_projection(
   }
 
   allocate_memory(N);
-  find_neighbor_list_small_box(
-    paramb.rc_radial, paramb.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
     false, false, false, false, paramb, annmb, N, NN_radial.data(), NL_radial.data(),
@@ -3291,7 +3336,6 @@ void NEP3::find_dipole(
   }
 
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   if (N * 3 != position.size()) {
     throw std::invalid_argument("Type and position sizes are inconsistent.");
@@ -3308,9 +3352,7 @@ void NEP3::find_dipole(
     virial[n] = 0.0;
   }
 
-  find_neighbor_list_small_box(
-    paramb.rc_radial, paramb.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
     true, false, false, false, paramb, annmb, N, NN_radial.data(), NL_radial.data(),
@@ -3358,7 +3400,6 @@ void NEP3::find_polarizability(
   }
 
   const int N = type.size();
-  const int size_x12 = N * MN;
 
   if (N * 3 != position.size()) {
     throw std::invalid_argument("Type and position sizes are inconsistent.");
@@ -3375,9 +3416,7 @@ void NEP3::find_polarizability(
     virial[n] = 0.0;
   }
 
-  find_neighbor_list_small_box(
-    paramb.rc_radial, paramb.rc_angular, N, box, position, num_cells, ebox, NN_radial, NL_radial,
-    NN_angular, NL_angular, r12);
+  const size_t size_x12 = prepare_neighbors(paramb.rc_radial, paramb.rc_angular, N, box, position);
 
   find_descriptor_small_box(
     true, false, false, true, paramb, annmb, N, NN_radial.data(), NL_radial.data(),

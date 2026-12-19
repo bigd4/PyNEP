@@ -104,7 +104,8 @@ class NEP(Calculator):
             cell = cell.copy()
             cell[~pbc] = axes * (extent + padding)[:, None]
         types = [self.type_dict[s] for s in atoms.get_chemical_symbols()]
-        self.calc.setAtoms(len(atoms), types, cell.T.ravel().tolist(), positions.T.ravel().tolist())
+        self.calc.setAtoms_array(types, np.ascontiguousarray(cell.T),
+                                 np.ascontiguousarray(positions.T))
 
     def get_descriptor(self, atoms):
         if self._gpu is not None:
@@ -118,10 +119,7 @@ class NEP(Calculator):
             self.results.clear()
         Calculator.calculate(self, atoms, None, None)
         self._set_cpu_atoms(atoms)
-        ret = (
-            np.array(self.calc.getDescriptors()).reshape(-1, len(atoms)).transpose(1, 0)
-        )
-        return ret
+        return self.calc.getDescriptors_array().reshape(-1, len(atoms)).T
 
     def get_descriptors_batch(self, frames):
         """Return scaled descriptors in frame/atom order, as NumPy or CuPy rows."""
@@ -212,27 +210,24 @@ class NEP(Calculator):
                 if not properties:
                     return
         self._set_cpu_atoms(atoms)
-        self.calc.calculate()
-        self.results["energy"] = np.sum(self.calc.getPotentialEnergy())
-        self.results["energies"] = np.array(self.calc.getPotentialEnergy())
-        self.results["forces"] = (
-            np.array(self.calc.getForces()).reshape(3, -1).transpose(1, 0)
-        )
+        if any(p in properties for p in ("energy", "energies", "forces", "stress")):
+            self.calc.calculate()
+            self.results["energy"] = np.sum(self.calc.getPotentialEnergy())
+            self.results["energies"] = np.array(self.calc.getPotentialEnergy())
+            self.results["forces"] = (
+                np.array(self.calc.getForces()).reshape(3, -1).transpose(1, 0)
+            )
 
-        if "stress" in properties:
-            virial = np.array(self.calc.getVirials()).reshape(3, 3, -1).sum(axis=2)
-            if sum(atoms.get_pbc()) > 0:
-                stress = -0.5 * (virial + virial.T) / atoms.get_volume()
-                self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
-            else:
-                raise PropertyNotImplementedError
+            if "stress" in properties:
+                virial = np.array(self.calc.getVirials()).reshape(3, 3, -1).sum(axis=2)
+                if sum(atoms.get_pbc()) > 0:
+                    stress = -0.5 * (virial + virial.T) / atoms.get_volume()
+                    self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
+                else:
+                    raise PropertyNotImplementedError
 
         if "descriptor" in properties:
-            self.results["descriptor"] = (
-                np.array(self.calc.getDescriptors())
-                .reshape(-1, len(atoms))
-                .transpose(1, 0)
-            )
+            self.results["descriptor"] = self.calc.getDescriptors_array().reshape(-1, len(atoms)).T
 
         if "latent" in properties:
             self.results["latent"] = (
@@ -240,9 +235,7 @@ class NEP(Calculator):
             )
 
         if "B_projection" in properties:
-            self.results["B_projection"] = np.array(
-                self.calc.getB_projection()
-            ).reshape(len(atoms), -1)
+            self.results["B_projection"] = self.calc.getB_projection_array().reshape(len(atoms), -1)
 
 
 class JointCalculator(Calculator):
