@@ -44,6 +44,17 @@ class CpuArrayTests(SyntheticSi):
         stress = -0.5 * (v + v.T) / atoms.get_volume()
         np.testing.assert_array_equal(calc.get_stress(atoms), stress.flat[[0, 4, 8, 5, 2, 1]])
 
+    def test_backend_converts_flat_gradient_weights(self):
+        calc = NEP(self.model)
+        atoms = self.frames[0]
+        weights = np.arange(len(atoms) * calc.calc.info["num_node"], dtype=np.float64)
+        expected = calc.get_descriptor_grad(atoms, weights)
+        for values in (weights.astype(np.float32), weights.astype(">f8"), weights.astype(int).tolist()):
+            with self.subTest(dtype=np.asarray(values).dtype):
+                actual = calc._cpu.descriptor_grad(atoms, values)
+                for array, reference in zip(actual, expected):
+                    np.testing.assert_array_equal(array, reference)
+
     def test_gradient_arrays_and_strided_weights(self):
         calc = NEP(self.model)
         atoms = self.frames[0]

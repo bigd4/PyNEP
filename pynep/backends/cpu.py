@@ -107,7 +107,8 @@ class CpuNEP:
 
     def descriptor_grad(self, atoms, weights):
         self.set_atoms(atoms)
-        forces, virials = self.calc._get_descriptor_grad_arrays(np.ascontiguousarray(weights))
+        weights = np.ascontiguousarray(weights, dtype=np.float64)
+        forces, virials = self.calc._get_descriptor_grad_arrays(weights)
         return forces.reshape(3, -1).T, _stress(virials, atoms)
 
     def evaluate(self, atoms, properties, results):
