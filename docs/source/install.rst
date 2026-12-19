@@ -53,7 +53,7 @@ headers. On Linux with Make, run
    git clone --recursive https://github.com/bigd4/PyNEP.git
    cd PyNEP
    python -m pip install -r requirements.txt
-   cd nep_cpu
+   cd native
    mkdir build && cd build
    cmake ..
    make

@@ -6,9 +6,9 @@ test/
 .VSCodeCounter
 examples/*
 !examples/*.py
-!examples/C_2022_NEP3.txt
-!examples/data.traj
-!examples/PbTe.in
+!examples/README.rst
+!examples/data/
+!examples/reference/
 interface/lammps/USER-NEP/nep.*
 # tex info
 /docs/**/*

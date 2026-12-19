@@ -1,10 +1,14 @@
+"""ASE calculators for NEP models."""
+
+import os
+
 import numpy as np
-import os, contextlib
-from ase.calculators.calculator import (
-    Calculator,
-    all_changes,
-    PropertyNotImplementedError,
-)
+from ase.calculators.calculator import Calculator, all_changes
+
+from .backends.cpu import CpuNEP
+
+# Preserve imports used by callers of the original calculator module.
+from ase.calculators.calculator import PropertyNotImplementedError
 from .nep import NepCalculator
 
 
@@ -57,14 +61,29 @@ class NEP(Calculator):
         self._gpu = None
         model_file = os.fspath(model_file)
         if device == "cuda":
-            from .gpu import CudaNEP
+            from .backends.cuda import CudaNEP
             self._gpu = CudaNEP(model_file)
-        with open(os.devnull, "w") as devnull:
-            with contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(
-                devnull
-            ):
-                self.calc = NepCalculator(model_file)
-        self.type_dict = {e: i for i, e in enumerate(self.calc.info["element_list"])}
+        # Energy, forces, stress, latent and coordinate gradients always use CPU.
+        self._cpu = CpuNEP(model_file)
+        self._backend = self._gpu if self._gpu is not None else self._cpu
+
+    # Keep existing scripts that access or replace these attributes in sync
+    # with the backend that actually uses them.
+    @property
+    def calc(self):
+        return self._cpu.calc
+
+    @calc.setter
+    def calc(self, value):
+        self._cpu.calc = value
+
+    @property
+    def type_dict(self):
+        return self._cpu.type_dict
+
+    @type_dict.setter
+    def type_dict(self, value):
+        self._cpu.type_dict = value
 
     def __repr__(self):
         info = dict(self.calc.info)
@@ -80,110 +99,37 @@ class NEP(Calculator):
         ret += "\n" + "-" * 30 + "\n"
         return ret
 
-    def _set_cpu_atoms(self, atoms):
-        """Embed only nonperiodic directions in a box wider than any interaction."""
-        if not len(atoms):
-            raise ValueError("Empty structure")
-        pbc = atoms.pbc
-        cell = atoms.cell.array
-        positions = atoms.positions
-        if not np.isfinite(cell).all() or not np.isfinite(positions).all():
-            raise ValueError("Nonfinite cell or coordinates")
-        if pbc.all():
-            if abs(np.linalg.det(cell)) <= 1e-12:
-                raise ValueError("Singular periodic cell")
-        else:
-            # Orthogonal vacuum directions cannot be cancelled by adding any
-            # periodic translation, even for a skew slab or a tilted wire.
-            periodic = cell[pbc]
-            if len(periodic) and np.linalg.matrix_rank(periodic) != len(periodic):
-                raise ValueError("Dependent periodic vectors")
-            axes = np.linalg.qr(periodic.T, mode="complete")[0][:, len(periodic):].T
-            extent = np.ptp(positions @ axes.T, axis=0)
-            padding = 2 * self.calc.info["radial_cutoff"]
-            cell = cell.copy()
-            cell[~pbc] = axes * (extent + padding)[:, None]
-        types = [self.type_dict[s] for s in atoms.get_chemical_symbols()]
-        self.calc.setAtoms_array(types, np.ascontiguousarray(cell.T),
-                                 np.ascontiguousarray(positions.T))
-
-    def get_descriptor(self, atoms):
-        if self._gpu is not None:
-            # Commit the ASE state only after the device call succeeds.
-            descriptor = self.get_descriptors_batch([atoms]).get()
-            if self.results and self.check_state(atoms):
-                self.results.clear()
-            Calculator.calculate(self, atoms, None, None)
-            return descriptor
+    def _prepare(self, atoms, properties=None, system_changes=None):
         if self.results and self.check_state(atoms):
             self.results.clear()
-        Calculator.calculate(self, atoms, None, None)
-        self._set_cpu_atoms(atoms)
-        return self.calc.getDescriptors_array().reshape(-1, len(atoms)).T
+        Calculator.calculate(self, atoms, properties, system_changes)
+
+    def get_descriptor(self, atoms):
+        # Failed device calls must leave the previous ASE geometry intact.
+        if self._gpu is not None:
+            descriptor = self._gpu.descriptor(atoms)
+            self._prepare(atoms)
+            return descriptor
+        self._prepare(atoms)
+        return self._cpu.descriptor(atoms)
 
     def get_descriptors_batch(self, frames):
         """Return scaled descriptors in frame/atom order, as NumPy or CuPy rows."""
-        if self._gpu is not None:
-            return self._gpu.descriptors(frames)
-        return self._cpu_rows(frames, False)
+        return self._backend.descriptors(frames)
 
     def get_B_projection_batch(self, frames):
         """Return FP64 ANN parameter gradients, one row per atom, on this backend."""
-        if self._gpu is not None:
-            return self._gpu.gradients(frames)
-        return self._cpu_rows(frames, True)
-
-    def _cpu_rows(self, frames, projection):
-        frames = tuple(frames)
-        if not frames:
-            raise ValueError("Expected a nonempty batch")
-        count = sum(map(len, frames))
-        offset = 0
-        for atoms in frames:
-            self._set_cpu_atoms(atoms)
-            if projection:
-                block = self.calc.getB_projection_array().reshape(len(atoms), -1)
-            else:
-                block = self.calc.getDescriptors_array().reshape(-1, len(atoms)).T
-            if offset == 0:
-                out = np.empty((count, block.shape[1]), dtype=np.float64)
-            out[offset:offset+len(atoms)] = block
-            offset += len(atoms)
-        return out
+        return self._backend.gradients(frames)
 
     def project_descriptors(self, q, types=None):
         """Compute B for scaled FP64 q. CUDA NEP4 uses zero-based model type IDs."""
-        if self._gpu is not None:
-            return self._gpu.project(q, types)
-        if types is not None:
-            raise NotImplementedError("CPU descriptor-only projection is single-element")
-        # get_descriptor transposes descriptor-major storage. Check alignment
-        # before copying its output into the native projection's row order.
-        if isinstance(q, np.ndarray) and q.ndim == 2 and q.dtype == np.float64:
-            if not q.flags.aligned:
-                raise ValueError("Scaled descriptors must be aligned for double precision")
-            if q.flags.f_contiguous and not q.flags.c_contiguous:
-                q = np.ascontiguousarray(q)
-        return self.calc.getProjectionFromDescriptors_array(q)
+        return self._backend.project(q, types)
 
     def get_descriptor_grad(self, atoms, df_dq):
         """Accept (N, dim) weights or the legacy flat descriptor-major vector."""
-        weights = np.asarray(df_dq, dtype=np.float64)
-        shape = (len(atoms), self.calc.info["num_node"])
-        if weights.shape == shape:
-            weights = weights.T.ravel()
-        elif weights.shape != (shape[0] * shape[1],):
-            raise ValueError(f"Expected descriptor weights of shape {shape} or a flat vector")
-        if self.results and self.check_state(atoms):
-            self.results.clear()
-        Calculator.calculate(self, atoms, None, None)
-        self._set_cpu_atoms(atoms)
-        forces, virial = self.calc.getDescriptorsGrad(weights)
-        forces = np.array(forces).reshape(3, -1).transpose(1, 0)
-        virial = np.array(virial).reshape(3, 3, -1).sum(axis=2)
-        stress = -0.5 * (virial + virial.T) / atoms.get_volume()
-        stress = stress.flat[[0, 4, 8, 5, 2, 1]]
-        return forces, stress
+        weights = self._cpu.descriptor_weights(atoms, df_dq)
+        self._prepare(atoms)
+        return self._cpu.descriptor_grad(atoms, weights)
 
     def calculate(
         self,
@@ -196,46 +142,16 @@ class NEP(Calculator):
 
         if atoms is None:
             atoms = self.atoms
-        if self.results and self.check_state(atoms):
-            self.results.clear()
-        Calculator.calculate(self, atoms, properties, system_changes)
+        self._prepare(atoms, properties, system_changes)
+
         if self._gpu is not None:
-            if "descriptor" in properties or "B_projection" in properties:
-                q, types = self._gpu._descriptors([atoms])
-                if "descriptor" in properties:
-                    self.results["descriptor"] = q.get()
-                if "B_projection" in properties:
-                    self.results["B_projection"] = self._gpu.project(q, types).get()
-                properties = [k for k in properties if k not in ("descriptor", "B_projection")]
+            accelerated = ("descriptor", "B_projection")
+            if any(key in properties for key in accelerated):
+                self._gpu.evaluate(atoms, properties, self.results)
+                properties = [key for key in properties if key not in accelerated]
                 if not properties:
                     return
-        self._set_cpu_atoms(atoms)
-        if any(p in properties for p in ("energy", "energies", "forces", "stress")):
-            self.calc.calculate()
-            self.results["energy"] = np.sum(self.calc.getPotentialEnergy())
-            self.results["energies"] = np.array(self.calc.getPotentialEnergy())
-            self.results["forces"] = (
-                np.array(self.calc.getForces()).reshape(3, -1).transpose(1, 0)
-            )
-
-            if "stress" in properties:
-                virial = np.array(self.calc.getVirials()).reshape(3, 3, -1).sum(axis=2)
-                if sum(atoms.get_pbc()) > 0:
-                    stress = -0.5 * (virial + virial.T) / atoms.get_volume()
-                    self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
-                else:
-                    raise PropertyNotImplementedError
-
-        if "descriptor" in properties:
-            self.results["descriptor"] = self.calc.getDescriptors_array().reshape(-1, len(atoms)).T
-
-        if "latent" in properties:
-            self.results["latent"] = (
-                np.array(self.calc.getLatent()).reshape(-1, len(atoms)).transpose(1, 0)
-            )
-
-        if "B_projection" in properties:
-            self.results["B_projection"] = self.calc.getB_projection_array().reshape(len(atoms), -1)
+        self._cpu.evaluate(atoms, properties, self.results)
 
 
 class JointCalculator(Calculator):

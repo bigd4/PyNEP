@@ -4,12 +4,15 @@ Mutation
 
 This example shows how to mutate structures including Rattle, Strain, Swap, ChangeAtomType
 """
+from pathlib import Path
+
 from pynep.mutate import Combine, Rattle, Strain, Swap, ChangeAtomType
 from ase.io import read, write
 from pynep.io import load_nep
 
 
-frames = read('data.traj', '::10')
+DATA_DIR = Path(__file__).resolve().parent / "data" if "__file__" in globals() else Path("data")
+frames = read(str(DATA_DIR / 'data.traj'), '::10')
 print("read {} structures".format(len(frames)))
 rattle_mutate = Rattle(probability=0.8,               # rattle probability of each atom
                        rattle_range=1.5,              # atoms will only rattle in this range
@@ -32,7 +35,7 @@ write('new.traj', newframes)
 
 
 # swap mutation swap atoms with different type, so the formula won't change
-frames = load_nep('PbTe.in', ftype='nep')[::10]
+frames = load_nep(DATA_DIR / 'PbTe.in', ftype='nep')[::10]
 print("read {} structures".format(len(frames)))
 
 swap_mutate = Swap(swap_probability=0.1,   # max swap number is swap_probability * N_atoms

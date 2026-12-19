@@ -12,6 +12,8 @@ Here we took carbon for example:
 """
 
 from cProfile import label
+from pathlib import Path
+
 from pynep.io import load_nep
 from pynep.calculate import NEP
 import numpy as np
@@ -20,9 +22,10 @@ from scipy.optimize import minimize
 import matplotlib.pyplot as plt
 
 
-calc = NEP('C_2022_NEP3.txt')
-train_data = load_nep('train.in', ftype='nep')
-test_data = load_nep('test.in', ftype='nep')
+DATA_DIR = Path(__file__).resolve().parent / "data" if "__file__" in globals() else Path("data")
+calc = NEP(DATA_DIR / 'C_2022_NEP3.txt')
+train_data = load_nep(DATA_DIR / 'train.in', ftype='nep')
+test_data = load_nep(DATA_DIR / 'test.in', ftype='nep')
 train_lat = np.concatenate([calc.get_property('latent', atoms) for atoms in train_data])
 #%%
 # We use 10% testset to calculate the force error and the min distance to train data of each atoms
