@@ -2829,6 +2829,9 @@ void NEP3::init_from_file(const std::string& potential_filename, const bool is_r
   construct_table(parameters.data());
 #endif
 
+  // Reloading a model can change the angular stride at the same atom count.
+  num_atoms = 0;
+
   // only report for rank_0
   if (is_rank_0) {
 
