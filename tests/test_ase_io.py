@@ -12,7 +12,7 @@ from ase import Atoms
 from ase.calculators.emt import EMT
 from ase.io import read, write
 
-from pynep.io import Proc_block, dump_nep, load_nep, normalize_gpumd
+from pynep.io import Proc_block, dump_nep, gpumd_header, load_nep, normalize_gpumd
 
 
 CONVERTER = Path(__file__).resolve().parents[1] / "tools" / "convert_legacy_nep.py"
@@ -58,6 +58,18 @@ class AseIOTests(unittest.TestCase):
         np.testing.assert_array_equal(a.get_forces(), [[3., 4., 5.]])
         np.testing.assert_allclose(a.get_stress(), [1., 2., 3., -.125, -.25, -.5])
         self.assertEqual(a.info, {"weight": .5})
+
+    def test_mixed_case_structure_headers_before_ase_parses_rows(self):
+        text = FRAME.replace("Lattice", "lattice").replace("Properties", "properties")
+        text = text.replace("pbc=", "PBC=").replace("-2 0 0 0 3", "-2 0 0 1 3")
+        with self.assertRaisesRegex(ValueError, "gpumd_header"):
+            normalize_gpumd(parse(text))
+        a = read(StringIO(text), format="extxyz", properties_parser=gpumd_header)
+        normalize_gpumd(a)
+        np.testing.assert_array_equal(a.pbc, [True, False, True])
+        np.testing.assert_array_equal(a.cell, [[-2, 0, 0], [1, 3, 0], [0, 0, 4]])
+        np.testing.assert_array_equal(a.arrays["group"], [7])
+        np.testing.assert_array_equal(a.get_forces(), [[3., 4., 5.]])
 
     def test_add_force_without_losing_other_results(self):
         a = parse('1\nProperties=species:S:1:pos:R:3:force:R:3:magmoms:R:1 energy=3\n'

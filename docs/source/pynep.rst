@@ -22,9 +22,10 @@ or attaching a calculator. Standard ASE frames can be used directly.
 .. code-block:: python
 
    from ase.io import read, write
-   from pynep.io import normalize_gpumd
+   from pynep.io import gpumd_header, normalize_gpumd
 
-   frames = read("train.xyz", index=":", format="extxyz")
+   frames = read("train.xyz", index=":", format="extxyz",
+                 properties_parser=gpumd_header)
    for atoms in frames:
        normalize_gpumd(atoms)
    write("normalized.xyz", frames, format="extxyz")

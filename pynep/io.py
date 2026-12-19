@@ -4,6 +4,26 @@ import warnings
 
 import numpy as np
 from ase.calculators.singlepoint import SinglePointCalculator
+from ase.io.extxyz import key_val_str_to_dict
+
+
+_HEADERS = {"lattice": "Lattice", "properties": "Properties", "pbc": "pbc"}
+
+
+def gpumd_header(line):
+    """ASE properties_parser for GPUMD files with mixed-case structure headers.
+
+    Pass properties_parser=gpumd_header to ase.io.read with format="extxyz".
+    ASE needs these keys before it parses the atom rows.
+    """
+    header = {}
+    for key, value in key_val_str_to_dict(line).items():
+        key = _HEADERS.get(key.lower(), key)
+        if key == "Lattice":
+            # ASE can leave a lower-case lattice as nine unshaped values.
+            value = np.asarray(value).reshape(3, 3, order="F")
+        header[key] = value
+    return header
 
 
 def _voigt(tensor):
@@ -28,8 +48,10 @@ def normalize_gpumd(atoms):
     results. Virial takes precedence over stress. Other results, arrays and
     metadata are retained. No calculator is evaluated.
 
-    Use ASE spelling for the Extended XYZ Lattice and Properties headers.
+    For mixed-case structure headers, read with properties_parser=gpumd_header.
     """
+    if any(k.lower() in _HEADERS for k in atoms.info):
+        raise ValueError("Unparsed structure header. Read again with properties_parser=gpumd_header")
     info = {k: k.lower() for k in atoms.info if k.lower() in ("energy", "stress", "virial")}
     forces = [k for k in atoms.arrays if k.lower() in ("force", "forces")]
     if not info and not forces:

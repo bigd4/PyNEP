@@ -180,14 +180,14 @@ write("subset.xyz", frames[:10], format="extxyz")
 ```
 
 For GPUMD files with a singular `force` column or a `virial` header, normalize
-each frame immediately after reading it. Use `Lattice` and `Properties` with
-this capitalization so ASE recognizes the cell and atom columns.
+each frame immediately after reading it. The optional `gpumd_header` parser
+also handles different capitalizations of `Lattice`, `Properties` and `pbc`.
 
 ```python
 from ase.io import read, write
-from pynep.io import normalize_gpumd
+from pynep.io import gpumd_header, normalize_gpumd
 
-frames = read("train.xyz", index=":", format="extxyz")
+frames = read("train.xyz", index=":", format="extxyz", properties_parser=gpumd_header)
 for atoms in frames:
     normalize_gpumd(atoms)
 write("normalized.xyz", frames, format="extxyz")
@@ -200,6 +200,11 @@ live in the ASE single-point calculator. To compare with a model, call
 `calc.get_forces(atoms)` without replacing `atoms.calc`. For independent files
 on different MPI ranks, pass `parallel=False` to ASE. See
 [`examples/shuf_xyz.py`](examples/shuf_xyz.py) for a random split.
+
+Only export labels for the geometry they describe. ASE's writer can reuse
+cached results after coordinates change and normally rounds real atom columns
+to eight decimal places. For string metadata, use a recent ASE release
+(tested with 3.29). ASE 3.18 can insert spaces between characters on write.
 
 ### Migrating old training files
 
