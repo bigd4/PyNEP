@@ -7,7 +7,8 @@ from setuptools import find_packages, setup
 
 ROOT = Path(__file__).resolve().parent
 # A PEP 517 build already has pybind11 in its build environment.
-if find_spec("pybind11") is None:
+spec = find_spec("pybind11")
+if spec is None or spec.origin is None:
     sys.path.insert(0, str(ROOT / "third_party" / "pybind11"))
 from pybind11.setup_helpers import Pybind11Extension
 

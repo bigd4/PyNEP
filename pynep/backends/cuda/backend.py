@@ -1,59 +1,10 @@
 """Optional CuPy backend for PyNEP descriptors and parameter gradients."""
-from pathlib import Path
 
 import numpy as np
 from ase.data import atomic_numbers
 
+from .model import _model
 from .source import cuda_source
-
-
-def _model(path):
-    lines = iter(s.split() for s in Path(path).read_text(encoding="utf-8").splitlines()
-                 if s.strip() and not s.lstrip().startswith("#"))
-
-    def row(tag, n):
-        fields = next(lines, [])
-        if len(fields) != n + 1 or fields[0] != tag:
-            raise ValueError(f"Expected a legacy NEP {tag} line with {n} arguments")
-        return fields[1:]
-
-    first = next(lines, [])
-    if len(first) < 3 or first[0] not in ("nep3", "nep4", "nep3_zbl", "nep4_zbl"):
-        raise NotImplementedError("CUDA supports standard NEP3 and NEP4 potential models")
-    nt = int(first[1])
-    species = first[2:]
-    if nt != len(set(species)) or len(species) != nt or not 1 <= nt <= 94:
-        raise ValueError("Invalid model elements")
-    if first[0].endswith("_zbl"):
-        zbl = row("zbl", 2)
-        if float(zbl[0]) == float(zbl[1]) == 0:
-            raise NotImplementedError("Flexible ZBL parameters are unsupported")
-    rc = next(lines, [])
-    if len(rc) not in (3, 5) or rc[0] != "cutoff":
-        raise ValueError("Expected cutoff radii with optional neighbor counts")
-    rc = rc[1:]
-    rr, ra = map(float, rc[:2])
-    nr, na = (int(x)+1 for x in row("n_max", 2))
-    kr, ka = (int(x)+1 for x in row("basis_size", 2))
-    lmax, four, five = map(int, row("l_max", 3))
-    nh, second = map(int, row("ANN", 2))
-    nl = lmax + int(four == 2) + int(five == 1)
-    nd = nr + na * nl
-    if not (1 <= lmax <= 8 and four in (0, 2) and five in (0, 1)
-            and (not five or four) and (not four or lmax >= 2)
-            and 1 <= nh <= 120 and second == 0 and nd <= 103 and na * nl <= 90
-            and min(nr, na, kr, ka) >= 1 and max(nr, na, kr, ka) <= 17
-            and np.isfinite(rr) and np.isfinite(ra) and 0 < ra <= rr):
-        raise NotImplementedError("Unsupported NEP geometry, basis or network layout")
-    separate = first[0].startswith("nep4") and nt > 1
-    net = nh * (nd + 2) * (nt if separate else 1)
-    ncoef = (nr * kr + na * ka) * nt**2
-    params = np.fromiter((float(s[0]) for s in lines), dtype=np.float64)
-    if len(params) != net + 1 + ncoef + nd or not np.isfinite(params).all():
-        raise ValueError("Wrong parameter count or nonfinite NEP parameters")
-    spec = dict(NT=nt, NR=nr, NA=na, KR=kr, KA=ka, LMAX=lmax, NL=nl, NH=nh,
-                SAME_BASIS=kr == ka and rr == ra, SEPARATE_ANN=separate, WARPS=2)
-    return species, spec, rr, ra, params, net
 
 
 def _pack_cells(cells, cutoff, counts):
@@ -148,6 +99,18 @@ class CudaNEP:
         if flag.item():
             raise ValueError("Coincident atoms within a periodic cell")
         return q, gt
+
+    def descriptor(self, atoms):
+        """Return a single frame as a host array for the ASE API."""
+        return self.descriptors([atoms]).get()
+
+    def evaluate(self, atoms, properties, results):
+        """Reuse device descriptors when both host properties are requested."""
+        q, types = self._descriptors([atoms])
+        if "descriptor" in properties:
+            results["descriptor"] = q.get()
+        if "B_projection" in properties:
+            results["B_projection"] = self.project(q, types).get()
 
     def descriptors(self, frames):
         return self._descriptors(frames)[0]

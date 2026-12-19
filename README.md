@@ -124,8 +124,15 @@ as `pynep.nep`. Recursive checkouts put pybind11 in `third_party/pybind11`.
 
 The CUDA kernels and pinned GPUMD files live in `native/cuda`. Setuptools
 packages them under `pynep.backends.cuda._native` for runtime compilation.
-The original `pynep.gpu` imports remain available. The example scripts read
-their inputs from `examples/data` and write results to the working directory.
+For an in-place build, keep `native/cuda` alongside `pynep`. Use a wheel
+to transfer a self-contained installation to another machine.
+
+`pynep.calculate.NEP` manages ASE state and routes property requests.
+`pynep/backends/cpu.py` adapts the native arrays and handles CPU geometry.
+`pynep/backends/cuda/` contains the CUDA model reader, source generation
+and CuPy calls. The original `pynep.gpu` imports remain available.
+The example scripts read their inputs from `examples/data` and write
+results to the working directory.
 
 ### Validation and upstream files
 
